@@ -183,10 +183,12 @@ that
 - would have its retry start after the run's stop time
 - has no retries left
 
-A run of a job with retries has a `retry` key in its metadata with the
+A retry run has a `retry` key in its metadata from the start, and an original
+run gets one only once it fails or errors after its program started, so a run
+that succeeds on the first attempt has no `retry` key.  The key holds the
 `attempt`, which is 0 for the original run, the `count`, the `original` run ID
-on a retry, and `pending`, which is true when the run failed and another retry
-is scheduled.
+on a retry, and `pending`, which is set when the run fails and is true when
+another retry is scheduled.
 
 
 .. _binding:
