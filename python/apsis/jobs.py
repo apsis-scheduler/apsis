@@ -5,6 +5,7 @@ from collections.abc import Hashable
 from dataclasses import dataclass
 import functools
 import logging
+import math
 import os
 from pathlib import Path
 import random
@@ -32,6 +33,7 @@ log = logging.getLogger(__name__)
 JOB_RUNS_SUFFIX = "/runs"
 
 RETRY_MAX_COUNT = 5
+RETRY_MAX_DELAY = 86400
 
 # -------------------------------------------------------------------------------
 
@@ -55,6 +57,8 @@ class Retry:
             raise SchemaError(f"retry count must be a whole number from 1 to {RETRY_MAX_COUNT}")
         if delay < 0:
             raise SchemaError("retry delay can't be negative")
+        if not math.isfinite(delay) or delay > RETRY_MAX_DELAY:
+            raise SchemaError(f"retry delay can't be more than {RETRY_MAX_DELAY} seconds")
         return cls(count, delay)
 
 

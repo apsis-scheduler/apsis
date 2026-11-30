@@ -170,7 +170,7 @@ def _retry_job(retry):
     return Job.from_jso(jso, "test job")
 
 
-@pytest.mark.parametrize("delay, seconds", [(30, 30), ("5 min", 300)])
+@pytest.mark.parametrize("delay, seconds", [(30, 30), ("5 min", 300), ("1 day", 86400)])
 def test_retry_jso(delay, seconds):
     job = _retry_job({"count": 2, "delay": delay})
     assert job.retry == Retry(2, seconds)
@@ -195,6 +195,9 @@ def test_retry_job_eq():
         {"count": 6, "delay": 30},
         {"count": 1.5, "delay": 30},
         {"count": 2, "delay": -30},
+        {"count": 2, "delay": float("inf")},
+        {"count": 2, "delay": float("nan")},
+        {"count": 2, "delay": 86401},
         {"delay": 30},
         {"count": 2},
     ],

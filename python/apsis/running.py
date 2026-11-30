@@ -81,6 +81,7 @@ def _retry(apsis: "Apsis", run: Run) -> tuple[dict, Time | None]:
     if (
         meta["attempt"] >= retry.count
         or run.state == State.stopping
+        or run.meta.get("signals")
         or (stop is not None and time > stop)
     ):
         time = None
@@ -89,14 +90,21 @@ def _retry(apsis: "Apsis", run: Run) -> tuple[dict, Time | None]:
 
 async def _schedule_retry(apsis: "Apsis", run: Run, time: Time) -> None:
     """Schedules the next attempt of finished `run` at `time`."""
-    retry = run.meta["retry"]
-    meta = {
-        "attempt": retry["attempt"] + 1,
-        "count": retry["count"],
-        "original": retry.get("original", run.run_id),
-    }
-    new_run = await apsis.rerun(run, time=time, meta={"retry": meta})
-    apsis.run_log.info(run, f"retry scheduled as {new_run.run_id}")
+    try:
+        retry = run.meta["retry"]
+        meta = {
+            "attempt": retry["attempt"] + 1,
+            "count": retry["count"],
+            "original": retry.get("original", run.run_id),
+        }
+        new_run = await apsis.rerun(run, time=time, meta={"retry": meta})
+    except Exception:
+        apsis.run_log.exc(run, "scheduling retry failed")
+        return
+    if new_run.state == State.error:
+        apsis.run_log.info(run, f"retry {new_run.run_id} could not be scheduled")
+    else:
+        apsis.run_log.info(run, f"retry scheduled as {new_run.run_id}")
 
 
 async def _process_updates(apsis, run):

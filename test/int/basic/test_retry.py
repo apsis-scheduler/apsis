@@ -184,6 +184,39 @@ def test_no_retry_stopped():
         assert run["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": False}
 
 
+def test_no_retry_signalled():
+    job = _job("sleep", "sleep 30", retry={"count": 1, "delay": 0})
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        run_id = svc.client.schedule(job.job_id, {})["run_id"]
+        svc.wait_for_run_to_start(run_id)
+        svc.client.signal(run_id, "SIGTERM")
+        (run,) = _wait_runs(svc, job.job_id, 1)
+
+        assert run["state"] == "failure"
+        assert run["meta"]["signals"] == ["SIGTERM"]
+        assert run["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": False}
+
+
+def test_retry_bind_error():
+    retry = {"count": 1, "delay": 0}
+    job = _job("chg", "sleep 2; exit 1", retry=retry)
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        r0 = svc.client.schedule(job.job_id, {})["run_id"]
+        svc.wait_for_run_to_start(r0)
+        # the retry can't bind once the job needs an arg
+        dump_job(svc.jobs_dir, _job("chg", "sleep 2; exit 1", retry=retry, params=["date"]))
+        svc.client.reload_jobs()
+        runs = _wait_runs(svc, job.job_id, 2)
+        r1 = runs[1]["run_id"]
+
+        assert runs[1]["state"] == "error"
+        assert f"retry {r1} could not be scheduled" in _log_messages(svc, r0)
+
+
 @pytest.mark.parametrize("command", ["sleep 30", "exit 1"])
 def test_no_retry_past_stop_time(command):
     # sleep is killed at its stop time and exit fails with its retry due after it
