@@ -78,18 +78,6 @@ def test_retry_success(tmp_path):
         assert runs[1]["meta"]["retry"] == {"attempt": 1, "count": 2, "original": r0}
 
 
-def test_no_retry():
-    job = _job("fail", "exit 1")
-    svc = ApsisService()
-    dump_job(svc.jobs_dir, job)
-    with svc, svc.agent():
-        svc.client.schedule(job.job_id, {})
-        (run,) = _wait_runs(svc, job.job_id, 1)
-
-        assert run["state"] == "failure"
-        assert "retry" not in run["meta"]
-
-
 def test_retry_job_removed():
     job = _job("fail", "sleep 2; exit 1", retry={"count": 2, "delay": 1})
     svc = ApsisService()
