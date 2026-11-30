@@ -170,7 +170,7 @@ test('isRunWindowStale', () => {
 test('retryAttempt describes the attempt and whether a retry is coming', () => {
   expect(runs.retryAttempt(undefined, 'failure')).toBe(null)
   expect(runs.retryAttempt({attempt: 1, count: 2, original: 'r100'}, 'running')).toBe('attempt 2 of 3')
-  expect(runs.retryAttempt({attempt: 0, count: 2, pending: true}, 'failure')).toBe('attempt 1 of 3, retry pending')
+  expect(runs.retryAttempt({attempt: 0, count: 2, pending: true}, 'failure')).toBe('attempt 1 of 3, retry scheduled')
   expect(runs.retryAttempt({attempt: 2, count: 2, original: 'r100', pending: false}, 'error')).toBe('attempt 3 of 3, no retry coming')
   expect(runs.retryAttempt({attempt: 2, count: 1, original: 'r100', pending: false}, 'failure')).toBe('attempt 3 of 3, no retry coming')
 })

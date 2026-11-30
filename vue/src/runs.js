@@ -244,14 +244,14 @@ export function sortStates(states) {
  *
  * @param retry - `{attempt, count, original, pending}` from `run.meta.retry`,
  *   or undefined for a run of a job with no retry setting
- * @returns e.g. "attempt 2 of 3, retry pending", or null with no `retry`
+ * @returns e.g. "attempt 2 of 3, retry scheduled", or null with no `retry`
  */
 export function retryAttempt(retry, state) {
   if (!retry)
     return null
   let text = 'attempt ' + (retry.attempt + 1) + ' of ' + (Math.max(retry.count, retry.attempt) + 1)
   if (state === 'failure' || state === 'error')
-    text += retry.pending ? ', retry pending' : ', no retry coming'
+    text += retry.pending ? ', retry scheduled' : ', no retry coming'
   return text
 }
 
