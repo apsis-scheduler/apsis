@@ -6,7 +6,7 @@ import ora
 import pytest
 
 from apsis.apsis import Apsis
-from apsis.jobs import InMemoryJobs
+from apsis.jobs import InMemoryJobs, Job, Retry
 from apsis.lib import memo
 from apsis.program.base import (
     ProgramError,
@@ -251,6 +251,26 @@ async def test_internal_error_sets_state_reason():
 
     assert run.state == State.error
     assert run.meta["state_reason"].startswith("internal error:")
+
+
+@pytest.mark.asyncio
+async def test_retry_schedule_exception_keeps_failure():
+    """
+    An exception while scheduling a retry leaves the run as failure.
+    """
+    apsis, run = _make_run([ProgramRunning(RUN_STATE), ProgramFailure("exit code 1")])
+    apsis.jobs = InMemoryJobs([Job("job", retry=Retry(1, 0))])
+
+    async def rerun(run, **kw_args):
+        raise RuntimeError("database is locked")
+
+    apsis.rerun = rerun
+
+    await _process_updates(apsis, run)
+
+    assert run.state == State.failure
+    assert run.meta["state_reason"] == "exit code 1"
+    assert "scheduling retry failed" in apsis.run_log.messages
 
 
 def test_transition_state_reason_set_and_cleared():

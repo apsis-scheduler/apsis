@@ -752,6 +752,7 @@ class Apsis:
             raise RuntimeError("no running program to send signal to")
 
         self.run_log.info(run, f"sending {signal.name}")
+        self._update_metadata(run, {"signals": run.meta.get("signals", []) + [signal.name]})
         try:
             await running_program.signal(signal)
         except Exception:

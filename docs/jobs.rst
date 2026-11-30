@@ -160,7 +160,8 @@ Retry
 
 The `retry` key makes Apsis rerun a run of the job when it fails.  `count` is
 how many times to retry after the original run, from 1 to 5, and `delay` is how
-long after a failure the retry is scheduled, in seconds or as a duration.
+long after a failure the retry is scheduled, in seconds or as a duration up to
+1 day.
 
 .. code:: yaml
 
@@ -179,6 +180,7 @@ that
 
 - errors before its program starts, for example because of bad args
 - is stopped, by hand or by its stop time
+- is sent a signal by hand, for example with Kill or Terminate
 - is marked as failure by hand
 - would have its retry start after the run's stop time
 - has no retries left
