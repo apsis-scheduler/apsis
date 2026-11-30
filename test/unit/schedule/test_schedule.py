@@ -242,6 +242,26 @@ def test_jso_daily():
     assert list(rt.daytimes) == [Daytime(12, 0, 0)]
 
 
+def test_jso_daily_calendar_expression():
+    jso = {
+        "type": "daily",
+        "tz": "UTC",
+        "calendar": "Mon-Fri & ~Wed",
+        "daytime": "12:00:00",
+    }
+    sched = Schedule.from_jso(jso)
+    assert str(sched) == "Mon-Fri & ~Wed at 12:00:00 UTC"
+
+    # 2024-01-02 is a tuesday
+    runs = list(itertools.islice(sched(Time(2024, 1, 2, 0, 0, 0, UTC)), 4))
+    assert [a["date"] for _, a in runs] == ["2024-01-02", "2024-01-04", "2024-01-05", "2024-01-08"]
+    assert runs[0][1]["calendar"] == "Mon-Fri & ~Wed"
+
+    out = sched.to_jso()
+    assert out["calendar"] == "Mon-Fri & ~Wed"
+    assert Schedule.from_jso(sched.to_jso()).to_jso() == out
+
+
 def test_jso_interval():
     sched = Schedule.from_jso(
         {
