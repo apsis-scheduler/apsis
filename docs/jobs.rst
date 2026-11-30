@@ -179,11 +179,8 @@ its agent, is retried the same way as a failed run.  Apsis does not retry a run
 that
 
 - errors before its program starts, for example because of bad args
-- is stopped, by hand or by its stop time
-- is sent a signal by hand, for example with Kill or Terminate
-- is marked as failure by hand
-- would have its retry start after the run's stop time
-- has no retries left
+- is stopped, killed or marked as failure by hand, from the UI or the CLI
+- is stopped by its stop time, or would have its retry start after it
 
 A retry run has a `retry` key in its metadata from the start, and an original
 run gets one only once it fails or errors after its program started, so a run
