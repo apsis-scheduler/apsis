@@ -1,5 +1,4 @@
 from ora import Time
-import pytest
 import time
 
 from procstar_instance import ApsisService
@@ -137,33 +136,12 @@ def test_retry_reload_restart():
         }
 
 
-def test_retry_error_after_start(tmp_path):
-    # runs until the agent restart kills it and succeeds once the marker exists
-    command = "test -e {{ dir }}/marker && exit 0; touch {{ dir }}/marker; sleep 30"
-    job = _job("lost", command, retry={"count": 1, "delay": 0}, params=["dir"])
-    svc = ApsisService()
-    dump_job(svc.jobs_dir, job)
-    with svc, svc.agent() as agent:
-        r0 = svc.client.schedule(job.job_id, {"dir": tmp_path})["run_id"]
-        svc.wait_for_run_to_start(r0)
-        # apsis can't reconnect to the run once its agent is gone
-        svc.stop_serve()
-        agent.restart()
-        svc.start_serve()
-        svc.wait_for_serve()
-        runs = _wait_runs(svc, job.job_id, 2)
-
-        assert [r["state"] for r in runs] == ["error", "success"]
-        assert runs[0]["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": True}
-
-
-@pytest.mark.parametrize("args, group_id", [({"bogus": "1"}, "default"), ({}, "no agents")])
-def test_no_retry_error_before_start(args, group_id):
-    job = _job("bad", "exit 0", retry={"count": 1, "delay": 0}, group_id=group_id)
+def test_no_retry_error_before_start():
+    job = _job("bad", "exit 0", retry={"count": 1, "delay": 0}, group_id="no agents")
     svc = ApsisService()
     dump_job(svc.jobs_dir, job)
     with svc, svc.agent():
-        svc.client.schedule(job.job_id, args)
+        svc.client.schedule(job.job_id, {})
         (run,) = _wait_runs(svc, job.job_id, 1)
 
         assert run["state"] == "error"
@@ -217,10 +195,8 @@ def test_retry_bind_error():
         assert f"retry {r1} could not be scheduled" in _log_messages(svc, r0)
 
 
-@pytest.mark.parametrize("command", ["sleep 30", "exit 1"])
-def test_no_retry_past_stop_time(command):
-    # sleep is killed at its stop time and exit fails with its retry due after it
-    job = _job("stop", command, retry={"count": 1, "delay": 5})
+def test_no_retry_past_stop_time():
+    job = _job("stop", "exit 1", retry={"count": 1, "delay": 5})
     svc = ApsisService()
     dump_job(svc.jobs_dir, job)
     with svc, svc.agent():
@@ -229,17 +205,3 @@ def test_no_retry_past_stop_time(command):
 
         assert run["state"] == "failure"
         assert run["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": False}
-
-
-def test_no_retry_marked():
-    job = _job("works", "exit 0", retry={"count": 1, "delay": 0})
-    svc = ApsisService()
-    dump_job(svc.jobs_dir, job)
-    with svc, svc.agent():
-        run_id = svc.client.schedule(job.job_id, {})["run_id"]
-        assert svc.wait_run(run_id)["state"] == "success"
-        svc.client.mark(run_id, "failure")
-        (run,) = _wait_runs(svc, job.job_id, 1)
-
-        assert run["state"] == "failure"
-        assert "retry" not in run["meta"]

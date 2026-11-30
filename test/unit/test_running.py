@@ -273,6 +273,28 @@ async def test_retry_schedule_exception_keeps_failure():
     assert "scheduling retry failed" in apsis.run_log.messages
 
 
+@pytest.mark.asyncio
+async def test_retry_error_after_start():
+    """
+    A run that errors after its program started is retried.
+    """
+    apsis, run = _make_run([ProgramRunning(RUN_STATE), ProgramError("reconnect failed")])
+    apsis.jobs = InMemoryJobs([Job("job", retry=Retry(1, 0))])
+    metas = []
+
+    async def rerun(run, *, time, meta):
+        metas.append(meta)
+        return Run(run.inst)
+
+    apsis.rerun = rerun
+
+    await _process_updates(apsis, run)
+
+    assert run.state == State.error
+    assert run.meta["retry"] == {"attempt": 0, "count": 1, "pending": True}
+    assert metas == [{"retry": {"attempt": 1, "count": 1, "original": "r0"}}]
+
+
 def test_transition_state_reason_set_and_cleared():
     """
     `_transition` records the reason, and a later transition clears it.
