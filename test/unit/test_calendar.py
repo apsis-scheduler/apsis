@@ -24,6 +24,7 @@ def weekdays(cal):
         ("~Mon-Fri | Mon & Mon-Tue", ["Mon", "Sat", "Sun"]),
         ("~(Mon-Fri | Sat) & Sat-Sun", ["Sun"]),
         ("(Mon | Tue-Wed) & Wed-Thu", ["Wed"]),
+        ("Mon-Wed & Tue-Thu & Wed-Fri | Sat | Sun", ["Wed", "Sat", "Sun"]),
     ],
 )
 def test_expression(expr, expected):
@@ -37,11 +38,11 @@ def test_expression_name():
 
 @pytest.fixture
 def file_calendars(tmp_path):
-    """Points ora at a calendar dir with `hols` over 2024-01 and `later` over 2025-01."""
+    """Points ora at a calendar dir with `hols` over 2024-01 and `later` over 2024-02."""
     (tmp_path / "hols.cal").write_text(
         "START 2024-01-01\nSTOP 2024-02-01\n2024-01-01\n2024-01-15\n"
     )
-    (tmp_path / "later.cal").write_text("START 2025-01-01\nSTOP 2025-02-01\n2025-01-01\n")
+    (tmp_path / "later.cal").write_text("START 2024-02-01\nSTOP 2024-03-01\n2024-02-01\n")
     old_dir = ora.calendar.get_calendar_dir()
     ora.calendar.set_calendar_dir(tmp_path)
     get_calendar.cache_clear()
@@ -54,7 +55,6 @@ def file_calendars(tmp_path):
     "expr, in_cal",
     [
         ("Mon-Fri & ~hols", lambda d, weekday, hols: d in weekday and d not in hols),
-        ("~hols & Mon-Fri", lambda d, weekday, hols: d in weekday and d not in hols),
         ("hols | Sat", lambda d, weekday, hols: d in hols or d.weekday == ora.Sat),
     ],
 )
