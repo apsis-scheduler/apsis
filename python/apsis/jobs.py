@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 JOB_RUNS_SUFFIX = "/runs"
 
 RETRY_MAX_COUNT = 5
-RETRY_MAX_DELAY = 86400
+RETRY_MAX_DELAY = 300
 
 # -------------------------------------------------------------------------------
 
@@ -52,7 +52,7 @@ class Retry:
     def from_jso(cls, jso: dict) -> "Retry":
         with check_schema(jso) as pop:
             count = pop("count")
-            delay = pop("delay", parse_duration)
+            delay = pop("delay", parse_duration, default=0)
         if type(count) is not int or not 1 <= count <= RETRY_MAX_COUNT:
             raise SchemaError(f"retry count must be a whole number from 1 to {RETRY_MAX_COUNT}")
         if delay < 0:
