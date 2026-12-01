@@ -52,6 +52,10 @@ div
               th original run
               td: Run(:run-id="retry.original")
 
+            tr(v-if="retry && retry.next")
+              th next run
+              td: Run(:run-id="retry.next")
+
             tr(v-if="run.program")
               th program
               td.no-padding: Program(:program="run.program")
