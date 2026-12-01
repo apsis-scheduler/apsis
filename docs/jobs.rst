@@ -161,13 +161,13 @@ Retry
 The `retry` key makes Apsis rerun a run of the job when it fails.  `count` is
 how many times to retry after the original run, from 1 to 5, and `delay` is how
 long after a failure the retry is scheduled, in seconds or as a duration up to
-1 day.
+5 minutes.  Without `delay` the retry is scheduled right away.
 
 .. code:: yaml
 
     retry:
       count: 2
-      delay: 5 min
+      delay: 1 min
 
 Each retry is a new run of the same instance with the same args, and it goes
 through the job's conditions again.  Apsis uses the retry setting the job has
