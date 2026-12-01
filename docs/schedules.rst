@@ -107,8 +107,9 @@ calendar docs
 details.
 
 You can also combine calendars with `&` for dates in both, `|` for dates in
-either and `~` for dates not in a calendar, with parentheses for grouping.  This
-runs on weekdays other than Wednesday.
+either and `~` for dates not in a calendar, with parentheses for grouping.
+Combining calendars with different date ranges gives a calendar covering only
+the range they share.  This runs on weekdays other than Wednesday.
 
 .. code:: yaml
 
