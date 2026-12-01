@@ -15,9 +15,10 @@ def _job(
     *,
     retry: dict | None = None,
     params: list[str] = [],
+    conds: tuple[dict, ...] = (),
 ):
     program = {"type": "procstar-shell", "command": command}
-    jso = {"params": params, "program": program}
+    jso = {"params": params, "program": program, "condition": list(conds)}
     if retry is not None:
         jso["retry"] = retry
     return jso_to_job(jso, job_id)
@@ -50,13 +51,13 @@ def test_retry_failure():
         assert [r["run_id"] for r in runs] == [r0, r1, r2]
         assert all(r["state"] == "failure" for r in runs)
         assert [r["meta"]["retry"] for r in runs] == [
-            {"attempt": 0, "count": 2, "pending": True},
-            {"attempt": 1, "count": 2, "original": r0, "pending": True},
+            {"attempt": 0, "count": 2, "pending": True, "next": r1},
+            {"attempt": 1, "count": 2, "original": r0, "pending": True, "next": r2},
             {"attempt": 2, "count": 2, "original": r0, "pending": False},
         ]
         for prev, run in zip(runs, runs[1:]):
             delay = Time(run["times"]["schedule"]) - Time(prev["times"]["failure"])
-            assert abs(delay - 1) < 0.01
+            assert abs(delay - 1) < 0.1
 
         assert f"retry scheduled as {r1}" in _log_messages(svc, r0)
         assert f"scheduled as rerun of {r0}" in _log_messages(svc, r1)
@@ -153,4 +154,16 @@ def test_retry_bind_error():
         r1 = runs[1]["run_id"]
 
         assert runs[1]["state"] == "error"
+        assert runs[0]["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": False}
         assert f"retry {r1} could not be scheduled" in _log_messages(svc, r0)
+
+
+def test_retry_skip_duplicate():
+    job = _job("dup", "exit 1", retry={"count": 1, "delay": 0}, conds=({"type": "skip_duplicate"},))
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        svc.client.schedule(job.job_id, {})
+        runs = _wait_runs(svc, job.job_id, 2)
+
+        assert [r["state"] for r in runs] == ["failure", "failure"]

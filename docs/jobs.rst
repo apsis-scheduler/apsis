@@ -187,7 +187,7 @@ run gets one only once it fails or errors after its program started, so a run
 that succeeds on the first attempt has no `retry` key.  The key holds the
 `attempt`, which is 0 for the original run, the `count`, the `original` run ID
 on a retry, and `pending`, which is set when the run fails and is true when
-another retry is scheduled.
+another retry is scheduled, with that retry's run ID in `next`.
 
 
 .. _binding:
