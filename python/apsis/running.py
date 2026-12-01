@@ -64,47 +64,51 @@ def _program_meta(meta: dict | None) -> dict:
     return {"program": meta} if meta else {}
 
 
-def _retry(apsis: "Apsis", run: Run) -> tuple[dict, Time | None]:
-    """Returns retry metadata updates for `run` finishing now, and its retry time or none."""
+async def _retry(apsis: "Apsis", run: Run) -> dict:
+    """Schedules the retry of `run` finishing now, if it gets one, and returns retry metadata updates."""
     try:
         retry = apsis.jobs.get_job(run.inst.job_id).retry
     except LookupError:
         retry = None
     meta = run.meta.get("retry")
     if meta is None and retry is None:
-        return {}, None
+        return {}
     meta = meta or {"attempt": 0}
     if retry is None:
-        return {"retry": meta | {"pending": False}}, None
+        return {"retry": meta | {"pending": False}}
+    meta = meta | {"count": retry.count}
     time = now() + retry.delay
     stop = run.times.get("stop")
+    next_id = None
     if (
-        meta["attempt"] >= retry.count
-        or run.state == State.stopping
-        or run.meta.get("signals")
-        or (stop is not None and time > stop)
+        meta["attempt"] < retry.count
+        and run.state != State.stopping
+        and not run.meta.get("signals")
+        and (stop is None or time <= stop)
     ):
-        time = None
-    return {"retry": meta | {"count": retry.count, "pending": time is not None}}, time
+        next_id = await _schedule_retry(apsis, run, meta, time)
+    if next_id is None:
+        return {"retry": meta | {"pending": False}}
+    return {"retry": meta | {"pending": True, "next": next_id}}
 
 
-async def _schedule_retry(apsis: "Apsis", run: Run, time: Time) -> None:
-    """Schedules the next attempt of finished `run` at `time`."""
+async def _schedule_retry(apsis: "Apsis", run: Run, retry: dict, time: Time) -> str | None:
+    """Schedules the next attempt of `run` at `time` and returns its run ID, or none if it can't."""
+    meta = {
+        "attempt": retry["attempt"] + 1,
+        "count": retry["count"],
+        "original": retry.get("original", run.run_id),
+    }
     try:
-        retry = run.meta["retry"]
-        meta = {
-            "attempt": retry["attempt"] + 1,
-            "count": retry["count"],
-            "original": retry.get("original", run.run_id),
-        }
         new_run = await apsis.rerun(run, time=time, meta={"retry": meta})
     except Exception:
         apsis.run_log.exc(run, "scheduling retry failed")
-        return
+        return None
     if new_run.state == State.error:
         apsis.run_log.info(run, f"retry {new_run.run_id} could not be scheduled")
-    else:
-        apsis.run_log.info(run, f"retry scheduled as {new_run.run_id}")
+        return None
+    apsis.run_log.info(run, f"retry scheduled as {new_run.run_id}")
+    return new_run.run_id
 
 
 async def _process_updates(apsis, run):
@@ -195,7 +199,7 @@ async def _process_updates(apsis, run):
                     # Program ran and failed.
                     apsis.run_log.record(run, f"failure: {failure.message}")
                     apsis._update_output_data(run, await _maybe_compress(failure.outputs), True)
-                    retry_meta, retry_time = _retry(apsis, run)
+                    retry_meta = await _retry(apsis, run)
                     apsis._transition(
                         run,
                         State.failure,
@@ -203,13 +207,11 @@ async def _process_updates(apsis, run):
                         meta=_program_meta(failure.meta) | retry_meta,
                         times=failure.times,
                     )
-                    if retry_time is not None:
-                        await _schedule_retry(apsis, run, retry_time)
 
                 case ProgramError() as error:
                     apsis.run_log.info(run, f"error: {error.message}")
                     apsis._update_output_data(run, await _maybe_compress(error.outputs), True)
-                    retry_meta, retry_time = _retry(apsis, run)
+                    retry_meta = await _retry(apsis, run)
                     apsis._transition(
                         run,
                         State.error,
@@ -217,8 +219,6 @@ async def _process_updates(apsis, run):
                         meta=_program_meta(error.meta) | retry_meta,
                         times=error.times,
                     )
-                    if retry_time is not None:
-                        await _schedule_retry(apsis, run, retry_time)
 
                 case _ as update:
                     assert False, f"unexpected update: {update}"

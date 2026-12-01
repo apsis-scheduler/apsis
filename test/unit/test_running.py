@@ -270,6 +270,7 @@ async def test_retry_schedule_exception_keeps_failure():
 
     assert run.state == State.failure
     assert run.meta["state_reason"] == "exit code 1"
+    assert run.meta["retry"] == {"attempt": 0, "count": 1, "pending": False}
     assert "scheduling retry failed" in apsis.run_log.messages
 
 
@@ -284,14 +285,16 @@ async def test_retry_error_after_start():
 
     async def rerun(run, *, time, meta):
         metas.append(meta)
-        return Run(run.inst)
+        new_run = Run(run.inst)
+        new_run.run_id = "r1"
+        return new_run
 
     apsis.rerun = rerun
 
     await _process_updates(apsis, run)
 
     assert run.state == State.error
-    assert run.meta["retry"] == {"attempt": 0, "count": 1, "pending": True}
+    assert run.meta["retry"] == {"attempt": 0, "count": 1, "pending": True, "next": "r1"}
     assert metas == [{"retry": {"attempt": 1, "count": 1, "original": "r0"}}]
 
 
