@@ -27,13 +27,14 @@ export function formatDuration(elapsed) {
 }
 
 export function formatElapsed(elapsed) {
+  const secs = Math.round(elapsed)
   return (
-      elapsed < 3600 ? 
-          Math.trunc(elapsed / 60) 
-        + ':' + ('' + Math.round(elapsed % 60)).padStart(2, '0')
-    :     Math.trunc(elapsed / 3600) 
-        + ':' + ('' + Math.trunc(elapsed / 60 % 60)).padStart(2, '0')
-        + ':' + ('' + Math.round(elapsed % 60)).padStart(2, '0')
+      secs < 3600 ? 
+          Math.trunc(secs / 60) 
+        + ':' + ('' + secs % 60).padStart(2, '0')
+    :     Math.trunc(secs / 3600) 
+        + ':' + ('' + Math.trunc(secs / 60 % 60)).padStart(2, '0')
+        + ':' + ('' + secs % 60).padStart(2, '0')
   )
 }
 
