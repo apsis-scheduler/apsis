@@ -126,6 +126,25 @@ def test_retry_reload_restart():
         }
 
 
+def test_retry_count_lowered():
+    job = _job("fail", "exit 1", retry={"count": 3, "delay": 3})
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        r0 = svc.client.schedule(job.job_id, {})["run_id"]
+        assert svc.wait_run(r0)["state"] == "failure"
+        dump_job(svc.jobs_dir, _job("fail", "exit 1", retry={"count": 1, "delay": 3}))
+        svc.client.reload_jobs()
+        runs = _wait_runs(svc, job.job_id, 2)
+
+        assert runs[1]["meta"]["retry"] == {
+            "attempt": 1,
+            "count": 1,
+            "original": r0,
+            "pending": False,
+        }
+
+
 def test_no_retry_error_before_start():
     job = _job("bad", "exit 0", retry={"count": 1, "delay": 0}, group_id="no agents")
     svc = ApsisService()
