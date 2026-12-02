@@ -4,8 +4,9 @@ Managing runs in the _running_ state.
 
 import asyncio
 import logging
-from ora import now
+from ora import Time, now
 import traceback
+from typing import TYPE_CHECKING
 
 from apsis.lib.cmpr import compress_async
 from apsis.program.base import (
@@ -17,7 +18,11 @@ from apsis.program.base import (
     ProgramSuccess,
     ProgramUpdate,
 )
+from apsis.runs import Run
 from apsis.states import State
+
+if TYPE_CHECKING:
+    from apsis.apsis import Apsis
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +62,53 @@ def _program_meta(meta: dict | None) -> dict:
     lost track of.
     """
     return {"program": meta} if meta else {}
+
+
+async def _retry(apsis: "Apsis", run: Run) -> dict:
+    """Schedules the retry of `run` finishing now, if it gets one, and returns retry metadata updates."""
+    try:
+        retry = apsis.jobs.get_job(run.inst.job_id).retry
+    except LookupError:
+        retry = None
+    meta = run.meta.get("retry")
+    if meta is None and retry is None:
+        return {}
+    meta = meta or {"attempt": 0}
+    if retry is None:
+        return {"retry": meta | {"pending": False}}
+    meta = meta | {"count": retry.count}
+    time = now() + retry.delay
+    stop = run.times.get("stop")
+    next_id = None
+    if (
+        meta["attempt"] < retry.count
+        and run.state != State.stopping
+        and not run.meta.get("signals")
+        and (stop is None or time <= stop)
+    ):
+        next_id = await _schedule_retry(apsis, run, meta, time)
+    if next_id is None:
+        return {"retry": meta | {"pending": False}}
+    return {"retry": meta | {"pending": True, "next": next_id}}
+
+
+async def _schedule_retry(apsis: "Apsis", run: Run, retry: dict, time: Time) -> str | None:
+    """Schedules the next attempt of `run` at `time` and returns its run ID, or none if it can't."""
+    meta = {
+        "attempt": retry["attempt"] + 1,
+        "count": retry["count"],
+        "original": retry.get("original", run.run_id),
+    }
+    try:
+        new_run = await apsis.rerun(run, time=time, meta={"retry": meta})
+    except Exception:
+        apsis.run_log.exc(run, "scheduling retry failed")
+        return None
+    if new_run.state == State.error:
+        apsis.run_log.info(run, f"retry {new_run.run_id} could not be scheduled")
+        return None
+    apsis.run_log.info(run, f"retry scheduled as {new_run.run_id}")
+    return new_run.run_id
 
 
 async def _process_updates(apsis, run):
@@ -147,22 +199,24 @@ async def _process_updates(apsis, run):
                     # Program ran and failed.
                     apsis.run_log.record(run, f"failure: {failure.message}")
                     apsis._update_output_data(run, await _maybe_compress(failure.outputs), True)
+                    retry_meta = await _retry(apsis, run)
                     apsis._transition(
                         run,
                         State.failure,
                         reason=failure.message,
-                        meta=_program_meta(failure.meta),
+                        meta=_program_meta(failure.meta) | retry_meta,
                         times=failure.times,
                     )
 
                 case ProgramError() as error:
                     apsis.run_log.info(run, f"error: {error.message}")
                     apsis._update_output_data(run, await _maybe_compress(error.outputs), True)
+                    retry_meta = await _retry(apsis, run)
                     apsis._transition(
                         run,
                         State.error,
                         reason=error.message,
-                        meta=_program_meta(error.meta),
+                        meta=_program_meta(error.meta) | retry_meta,
                         times=error.times,
                     )
 
