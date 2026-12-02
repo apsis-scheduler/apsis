@@ -1,4 +1,5 @@
 from ora import Time
+import pytest
 import time
 
 from procstar_instance import ApsisService
@@ -16,8 +17,9 @@ def _job(
     retry: dict | None = None,
     params: list[str] = [],
     conds: tuple[dict, ...] = (),
+    group_id: str = "default",
 ):
-    program = {"type": "procstar-shell", "command": command}
+    program = {"type": "procstar-shell", "command": command, "group_id": group_id}
     jso = {"params": params, "program": program, "condition": list(conds)}
     if retry is not None:
         jso["retry"] = retry
@@ -122,6 +124,46 @@ def test_retry_reload_restart():
             "original": r0,
             "pending": False,
         }
+
+
+def test_no_retry_error_before_start():
+    job = _job("bad", "exit 0", retry={"count": 1, "delay": 0}, group_id="no agents")
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        svc.client.schedule(job.job_id, {})
+        (run,) = _wait_runs(svc, job.job_id, 1)
+
+        assert run["state"] == "error"
+        assert "retry" not in run["meta"]
+
+
+def test_no_retry_stopped():
+    job = _job("sleep", "sleep 30", retry={"count": 1, "delay": 0})
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        run_id = svc.client.schedule(job.job_id, {})["run_id"]
+        svc.wait_for_run_to_start(run_id)
+        svc.client.stop_run(run_id)
+        (run,) = _wait_runs(svc, job.job_id, 1)
+
+        assert run["state"] == "failure"
+        assert run["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": False}
+
+
+@pytest.mark.parametrize("command", ["sleep 30", "exit 1"])
+def test_no_retry_past_stop_time(command):
+    # sleep is killed at its stop time and exit fails with its retry due after it
+    job = _job("stop", command, retry={"count": 1, "delay": 5})
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    with svc, svc.agent():
+        svc.client.schedule(job.job_id, {}, stop_time="+2s")
+        (run,) = _wait_runs(svc, job.job_id, 1)
+
+        assert run["state"] == "failure"
+        assert run["meta"]["retry"] == {"attempt": 0, "count": 1, "pending": False}
 
 
 def test_no_retry_signalled():
