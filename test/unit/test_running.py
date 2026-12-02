@@ -298,6 +298,33 @@ async def test_retry_error_after_start():
     assert metas == [{"retry": {"attempt": 1, "count": 1, "original": "r0"}}]
 
 
+@pytest.mark.parametrize(
+    "result",
+    (ProgramFailure("exit code 1"), ProgramError("reconnect failed")),
+    ids=("failure", "error"),
+)
+@pytest.mark.asyncio
+async def test_retry_next_in_finishing_transition(result):
+    """
+    The finishing transition's metadata, which actions see, has the retry's run ID.
+    """
+    apsis, run = _make_run([ProgramRunning(RUN_STATE), result])
+    apsis.jobs = InMemoryJobs([Job("job", retry=Retry(1, 0))])
+    retries = []
+    apsis._Apsis__start_actions = lambda run: retries.append(run.meta.get("retry"))
+
+    async def rerun(run, **kw_args):
+        new_run = Run(run.inst)
+        new_run.run_id = "r1"
+        return new_run
+
+    apsis.rerun = rerun
+
+    await _process_updates(apsis, run)
+
+    assert retries[-1] == {"attempt": 0, "count": 1, "pending": True, "next": "r1"}
+
+
 def test_transition_state_reason_set_and_cleared():
     """
     `_transition` records the reason, and a later transition clears it.
