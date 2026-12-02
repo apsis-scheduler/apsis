@@ -249,9 +249,10 @@ export function sortStates(states) {
 export function retryAttempt(retry, state) {
   if (!retry)
     return null
-  let text = 'attempt ' + (retry.attempt + 1) + ' of ' + (Math.max(retry.count, retry.attempt) + 1)
+  const total = Math.max(retry.count, retry.attempt) + 1
+  let text = 'attempt ' + (retry.attempt + 1) + ' of ' + total
   if (state === 'failure' || state === 'error')
-    text += retry.pending ? ', retry scheduled' : ', no retry coming'
+    text += retry.pending ? ', retry scheduled' : retry.attempt + 1 === total ? ', no retries left' : ', not retried'
   return text
 }
 
