@@ -128,47 +128,42 @@ div
         div &nbsp;
 
 
-  div.runlist
-    table.runlist
+  div.runlist(:class="{ pane: fillWindow }")
+    table.runlist(
+      ref="table"
+      :style="{ width: tableWidth + 'px', minWidth: stretching ? '100%' : null }"
+    )
       colgroup
-        col(v-if="showJob" style="min-width: 10rem")
-        template(v-if="argColumnStyle === 'separate'")
-          col(v-for="param in params")
-        col(v-if="argColumnStyle === 'combined'" style="min-width: 10rem; max-width: 100%;")
-        col(style="width: 4rem")
-        col(style="width: 4rem")
-        col(v-if="grouping" style="width: 5rem")
-        col(style="width: 10rem")
-        col(style="width: 10rem")
-        col(style="width: 6rem")
-        col(style="width: 10rem")
-        col(style="width: 4rem")
+        col(
+          v-for="column in columns"
+          :key="column.name"
+          :style="stretches(column.name) ? null : { width: colWidth(column.name) + 'px' }"
+        )
 
       thead
         tr
-          th.col-job(v-if="showJob") Job
-          template(v-if="argColumnStyle === 'separate'")
-            th.col-arg(v-for="param in params") {{ param }}
-          th.col-args(v-if="argColumnStyle == 'combined'") Args
-          th.col-run Run
-          th.col-state State
-          th.col-group(v-if="grouping") Hidden
-          th.col-schedule-time Schedule
-          th.col-start-time Start
-          th.col-elapsed Elapsed
-          th.col-stop-time Scheduled Stop
-          th.col-operations Operations
+          th(
+            v-for="column, i in columns"
+            :key="column.name"
+            :class="column.cls"
+            :title="column.label"
+          )
+            | {{ column.label }}
+            span.col-resizer(
+              @mousedown.prevent="startResize(column.name, i, $event)"
+              @dblclick="resetWidth(column.name)"
+            )
 
       tbody
         tr(v-if="loading")
-          td.note(colspan="9") Loading runs.
+          td.note(:colspan="columns.length") Loading runs.
         tr(v-else-if="groups.groups.length == 0")
-          td.note(colspan="9") No runs.
+          td.note(:colspan="columns.length") No runs.
         tr(v-else)
-          td.spacer(colspan="9")
+          td.spacer(:colspan="columns.length")
 
         tr(v-if="asc ? groups.earlierMore : groups.laterMore")
-          td.note(colspan="9")
+          td.note(:colspan="columns.length")
             | {{ (asc ? groups.earlierStopped : groups.laterStopped) ? 'stopped looking for' : 'more' }}
             | {{ asc ? 'earlier' : 'later' }} rows
             button(
@@ -177,7 +172,7 @@ div
 
         template(v-for="run, i in groups.groups")
           tr(v-if="nowIndicator && i === groups.nowIndex")
-            td(colspan="9")
+            td(:colspan="columns.length")
               .timeSeparator
                 div.border
                 div.now now
@@ -188,14 +183,15 @@ div
             td.col-job(v-if="showJob")
               //- Is this the group run?
               Job(:job-id="run.job_id")
-              JobLabel(
-                v-for="label in run.labels || []"
-                :label="label"
-                :key="label"
-                :clickable="jobControls"
-                :selected="jobControls && labels !== null && labels.includes(label)"
-                @click="labels = toggleLabel(labels, label)"
-              )
+              .job-labels(v-if="run.labels && run.labels.length > 0")
+                JobLabel(
+                  v-for="label in run.labels"
+                  :label="label"
+                  :key="label"
+                  :clickable="jobControls"
+                  :selected="jobControls && labels !== null && labels.includes(label)"
+                  @click="labels = toggleLabel(labels, label)"
+                )
 
             template(v-if="argColumnStyle === 'separate'")
               td(v-for="param in params")
@@ -241,7 +237,7 @@ div
                 )
 
         tr(v-if="asc ? groups.laterMore : groups.earlierMore")
-          td.note(colspan="9")
+          td.note(:colspan="columns.length")
             | {{ (asc ? groups.laterStopped : groups.earlierStopped) ? 'stopped looking for' : 'more' }}
             | {{ asc ? 'later' : 'earlier' }} rows
             button(
@@ -255,6 +251,7 @@ import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy
 
 import { argsToArray, arrayToArgs, groupCount, matchKeywords, includesAll, OPERATIONS, toggleArg, toggleLabel } from '@/runs'
 import { formatDuration, formatElapsed, formatTime } from '@/time'
+import { columnWidth, dragWidth, loadWidths, saveWidths, STRETCH_MIN_WIDTH } from '@/columns'
 import DropList from '@/components/DropList'
 import HamburgerMenu from '@/components/HamburgerMenu'
 import HelpButton from '@/components/HelpButton'
@@ -275,6 +272,19 @@ import TriangleIcon from '@/components/icons/TriangleIcon'
 import WordsInput from '@/components/WordsInput'
 
 const COUNTS = [20, 50, 100, 200, 500, 1000]
+
+const COLUMNS = {
+  job: {name: 'job', cls: 'col-job', label: 'Job'},
+  args: {name: 'args', cls: 'col-args', label: 'Args'},
+  run: {name: 'run', cls: 'col-run', label: 'Run'},
+  state: {name: 'state', cls: 'col-state', label: 'State'},
+  group: {name: 'group', cls: 'col-group', label: 'Hidden'},
+  schedule: {name: 'schedule', cls: 'col-schedule-time', label: 'Schedule'},
+  start: {name: 'start', cls: 'col-start-time', label: 'Start'},
+  elapsed: {name: 'elapsed', cls: 'col-elapsed', label: 'Elapsed'},
+  stop: {name: 'stop', cls: 'col-stop-time', label: 'Scheduled Stop'},
+  operations: {name: 'operations', cls: 'col-operations', label: 'Operations'},
+}
 
 /**
  * Constructs a predicate fn for matching runs with `args`.
@@ -327,6 +337,8 @@ export default {
     // If true, show a row indicating the current time.
     nowIndicator: {type: Boolean, default: true},
 
+    // If true, the table scrolls in a pane up to as tall as the window.
+    fillWindow: {type: Boolean, default: false},
     // if true, show the run window from the summary socket once it arrives
     windowed: {type: Boolean, default: false},
   },
@@ -369,6 +381,8 @@ export default {
       show: 50,
       states: null,      // all states
       time: 'now',
+
+      widths: loadWidths(),
 
       // Initialize with the query prop.
       ...this.query,
@@ -414,6 +428,34 @@ export default {
   
     params() {
       return uniq(flatten(map(this.runs, run => keys(run.args))))
+    },
+
+    columns() {
+      const params = this.argColumnStyle === 'separate'
+        ? this.params.map(param => ({name: 'arg:' + param, cls: 'col-arg', label: param}))
+        : []
+      return [
+        this.showJob && COLUMNS.job,
+        ...params,
+        this.argColumnStyle === 'combined' && COLUMNS.args,
+        COLUMNS.run,
+        COLUMNS.state,
+        this.grouping && COLUMNS.group,
+        COLUMNS.schedule,
+        COLUMNS.start,
+        COLUMNS.elapsed,
+        COLUMNS.stop,
+        COLUMNS.operations,
+      ].filter(column => column)
+    },
+
+    // least width of the table, which stretched columns can shrink down to
+    tableWidth() {
+      return this.columns.reduce((width, column) => width + this.leastWidth(column.name), 0)
+    },
+
+    stretching() {
+      return this.columns.some(column => this.stretches(column.name))
     },
 
     // Array of rerun groups, each an array of runs that are reruns of the
@@ -618,6 +660,65 @@ export default {
     toggleArg,
     toggleLabel,
 
+    colWidth(column) {
+      return columnWidth(this.widths, column)
+    },
+
+    // job and args columns share the room the others leave until they get a saved width
+    stretches(column) {
+      return !this.widths[column] && (column === 'job' || column === 'args' || column.startsWith('arg:'))
+    },
+
+    leastWidth(column) {
+      return this.stretches(column) ? STRETCH_MIN_WIDTH : this.colWidth(column)
+    },
+
+    // sizes the dom while dragging so rows don't rerender then saves the width on release
+    startResize(column, index, event) {
+      const table = this.$refs.table
+      const col = table.querySelector('colgroup').children[index]
+      const handle = event.currentTarget
+      const x = event.clientX
+      // a stretched column starts from the width it is drawn at
+      const start = (this.stretches(column) && handle.parentElement.offsetWidth) || this.colWidth(column)
+      const others = this.tableWidth - this.leastWidth(column)
+      const fills = this.columns.some(c => c.name !== column && this.stretches(c.name))
+      const before = [col.style.width, table.style.minWidth]
+      let width = start
+      const move = e => {
+        width = dragWidth(start, e.clientX - x)
+        col.style.width = width + 'px'
+        table.style.width = others + width + 'px'
+        // no column is left to take the spare room
+        if (!fills)
+          table.style.minWidth = ''
+      }
+      const up = () => {
+        window.removeEventListener('mousemove', move)
+        window.removeEventListener('mouseup', up)
+        table.classList.remove('resizing')
+        handle.classList.remove('active')
+        if (width !== start) {
+          // keeps widths other tabs saved
+          this.widths = {...loadWidths(), [column]: width}
+          saveWidths(this.widths)
+        }
+        else
+          [col.style.width, table.style.minWidth] = before
+      }
+      table.classList.add('resizing')
+      handle.classList.add('active')
+      window.addEventListener('mousemove', move)
+      window.addEventListener('mouseup', up)
+    },
+
+    resetWidth(column) {
+      const widths = loadWidths()
+      delete widths[column]
+      this.widths = widths
+      saveWidths(widths)
+    },
+
     // Sends our current state to the parent as a query object.
     emitQuery() {
       this.$emit('query', {
@@ -683,14 +784,14 @@ export default {
 }
 
 .controls {
-  width: 80em;
+  box-sizing: border-box;
   margin-top: 1em;
   margin-bottom: 2em;
   background: $global-control-background;
   padding: 12px 18px;
 
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(max(26em, calc((100% - 4em) / 3)), 1fr));
   gap: 12px 2em;
   justify-items: left;
   align-items: baseline;
@@ -760,6 +861,58 @@ export default {
 
 table.runlist {
   @extend .widetable;
+  table-layout: fixed;
+
+  &.resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  th {
+    position: relative;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    text-align: left;
+  }
+
+  td {
+    overflow-wrap: break-word;
+  }
+
+  .col-job a {
+    white-space: normal;
+  }
+
+  .job-labels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    margin-top: 2px;
+    font-size: 75%;
+
+    .job-label {
+      flex-shrink: 0;
+      box-sizing: border-box;
+      max-width: 100%;
+      margin-left: 0;
+    }
+  }
+
+  .col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 8px;
+    height: 100%;
+    cursor: col-resize;
+    // faint line so the resize edge shows before hovering
+    border-right: 1px solid #ddd;
+
+    &:hover, &.active {
+      border-right: 2px solid $global-focus-color;
+    }
+  }
 
   thead {
     position: sticky;
@@ -780,8 +933,21 @@ table.runlist {
     }
   }
 
+  th, td {
+    vertical-align: baseline;
+  }
+
+  // drops the state icon from the baseline to the middle of the text
+  .col-state > span {
+    vertical-align: -4px;
+  }
+
   .col-job, .col-args, .col-arg {
     text-align: left;
+  }
+
+  td.col-operations {
+    text-align: center;
   }
 
   .arg-value {
@@ -794,18 +960,10 @@ table.runlist {
     }
   }
 
-  .col-run, .col-state, .col-operations {
-    text-align: center;
-  }
-
-  .col-state {
-    vertical-align: bottom;
-  }
 
   .col-schedule-time, .col-start-time, .col-stop-time {
     font-size: 90%;
     color: $global-light-color;
-    text-align: right;
   }
 
   .col-stop-time .overdue {
@@ -813,21 +971,13 @@ table.runlist {
   }
 
   .col-group {
-    text-align: right;
     white-space: nowrap;
     color: $global-light-color;
     font-size: 90%;
-
-    & > span {
-      // Absolutely no idea why this is necessary.
-      position: relative;
-      top: -4px;
-    }
   }
 
   .col-elapsed {
     padding-right: 1em;
-    text-align: right;
     white-space: nowrap;
   }
 
@@ -858,6 +1008,46 @@ table.runlist {
       margin: 0 8px;
       color: $global-frame-color;
     }
+  }
+}
+</style>
+
+<style lang="scss">
+// the table scrolls sideways on its own instead of the whole page
+div.runlist {
+  overflow-x: auto;
+
+  &.pane {
+    overflow: auto;
+    // the page scrolls the filters away and then the pane fills the window
+    max-height: calc(100vh - 1rem);
+    // keeps the operations menu next to its row when scrolled
+    position: relative;
+
+    thead {
+      top: 0;
+      z-index: 1;
+      background: white;
+    }
+  }
+}
+
+// one arg per line, wrapping within the column
+table.runlist .col-args .run-arg {
+  display: block;
+  max-width: 100%;
+  line-height: 1.4;
+
+  & + .run-arg {
+    margin-left: 0;
+  }
+
+  .eq {
+    margin: 0 0.3em;
+  }
+
+  .arg {
+    white-space: normal;
   }
 }
 </style>

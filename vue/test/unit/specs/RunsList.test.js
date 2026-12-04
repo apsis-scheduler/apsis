@@ -1,5 +1,6 @@
 import Vue from 'vue'
 import RunsList from '@/components/RunsList'
+import { columnWidth, loadWidths } from '@/columns'
 import store from '@/store.js'
 
 Vue.component('router-link', { render: h => h('a') })
@@ -67,5 +68,77 @@ describe('RunsList.vue', () => {
       expect(vm.args).toEqual({fruit: 'mango'})
       expect(vm.$el.querySelector('.job-label.selected, .run-arg.selected, .arg-value.selected')).toBe(null)
     }
+  })
+
+  it('resizes a column by dragging its header edge and resets it on double click', async () => {
+    const vm = mountRunsList({})
+    const col = () => vm.$el.querySelector('col').style.width
+    const handle = vm.$el.querySelector('th.col-job .col-resizer')
+    const start = col()
+
+    // a click without a drag saves nothing
+    handle.dispatchEvent(new MouseEvent('mousedown', {clientX: 100}))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(localStorage.length).toBe(0)
+
+    handle.dispatchEvent(new MouseEvent('mousedown', {clientX: 100}))
+    window.dispatchEvent(new MouseEvent('mousemove', {clientX: 160}))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await vm.$nextTick()
+    expect(col()).toBe(columnWidth({}, 'job') + 60 + 'px')
+    expect(mountRunsList({}).$el.querySelector('col').style.width).toBe(col())
+
+    handle.dispatchEvent(new MouseEvent('dblclick'))
+    await vm.$nextTick()
+    expect(col()).toBe(start)
+    expect(mountRunsList({}).$el.querySelector('col').style.width).toBe(start)
+  })
+
+  it('gives the spare room to job and args columns until each gets a width', async () => {
+    for (const argColumnStyle of ['combined', 'separate']) {
+      localStorage.clear()
+      const vm = mountRunsList({argColumnStyle})
+      const cols = vm.$el.querySelectorAll('col')
+      const headers = Array.from(vm.$el.querySelectorAll('thead th'))
+      const stretched = () => headers.filter((th, i) => cols[i].style.width === '').map(th => th.className)
+      const args = argColumnStyle === 'combined' ? 'col-args' : 'col-arg'
+      expect(stretched()).toEqual(['col-job', args])
+      expect(vm.$refs.table.style.minWidth).toBe('100%')
+      // they can shrink below their defaults so the table fits a narrower window
+      const defaults = vm.columns.reduce((width, column) => width + columnWidth({}, column.name), 0)
+      expect(parseInt(vm.$refs.table.style.width)).toBeLessThan(defaults)
+
+      for (const column of ['col-job', args]) {
+        vm.$el.querySelector(`th.${column} .col-resizer`).dispatchEvent(new MouseEvent('mousedown', {clientX: 0}))
+        window.dispatchEvent(new MouseEvent('mousemove', {clientX: 20}))
+        window.dispatchEvent(new MouseEvent('mouseup'))
+        await vm.$nextTick()
+      }
+      expect(stretched()).toEqual([])
+      expect(vm.$refs.table.style.minWidth).toBe('')
+    }
+    localStorage.clear()
+  })
+
+  it('keeps a width another tab saved', () => {
+    const handle = (vm, column) => vm.$el.querySelector(`th.col-${column} .col-resizer`)
+    const drag = (vm, column, dx) => {
+      handle(vm, column).dispatchEvent(new MouseEvent('mousedown', {clientX: 0}))
+      window.dispatchEvent(new MouseEvent('mousemove', {clientX: dx}))
+      window.dispatchEvent(new MouseEvent('mouseup'))
+    }
+    const [a, b] = [mountRunsList({}), mountRunsList({})]
+    drag(a, 'job', 50)
+    drag(b, 'run', 30)
+    expect(loadWidths()).toEqual({job: columnWidth({}, 'job') + 50, run: columnWidth({}, 'run') + 30})
+
+    handle(a, 'job').dispatchEvent(new MouseEvent('dblclick'))
+    expect(loadWidths()).toEqual({run: columnWidth({}, 'run') + 30})
+  })
+
+  it('scrolls the table in a pane only when asked', () => {
+    const pane = propsData => mountRunsList(propsData).$el.querySelector('div.runlist').classList.contains('pane')
+    expect(pane({})).toBe(false)
+    expect(pane({fillWindow: true})).toBe(true)
   })
 })
