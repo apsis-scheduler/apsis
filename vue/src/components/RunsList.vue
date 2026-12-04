@@ -946,6 +946,10 @@ table.runlist {
     text-align: left;
   }
 
+  td.col-operations {
+    text-align: center;
+  }
+
   .arg-value {
     &.clickable {
       cursor: pointer;
