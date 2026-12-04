@@ -17,6 +17,9 @@ const DEFAULT_WIDTHS = {
 
 export const MIN_WIDTH = 40
 
+// least width of a column that takes the spare room
+export const STRETCH_MIN_WIDTH = 120
+
 /**
  * Loads saved column widths, or none if storage is unavailable or invalid.
  *

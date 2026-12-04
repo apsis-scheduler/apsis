@@ -104,6 +104,9 @@ describe('RunsList.vue', () => {
       const args = argColumnStyle === 'combined' ? 'col-args' : 'col-arg'
       expect(stretched()).toEqual(['col-job', args])
       expect(vm.$refs.table.style.minWidth).toBe('100%')
+      // they can shrink below their defaults so the table fits a narrower window
+      const defaults = vm.columns.reduce((width, column) => width + columnWidth({}, column.name), 0)
+      expect(parseInt(vm.$refs.table.style.width)).toBeLessThan(defaults)
 
       for (const column of ['col-job', args]) {
         vm.$el.querySelector(`th.${column} .col-resizer`).dispatchEvent(new MouseEvent('mousedown', {clientX: 0}))

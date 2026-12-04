@@ -251,7 +251,7 @@ import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy
 
 import { argsToArray, arrayToArgs, groupCount, matchKeywords, includesAll, OPERATIONS, toggleArg, toggleLabel } from '@/runs'
 import { formatDuration, formatElapsed, formatTime } from '@/time'
-import { columnWidth, dragWidth, loadWidths, saveWidths } from '@/columns'
+import { columnWidth, dragWidth, loadWidths, saveWidths, STRETCH_MIN_WIDTH } from '@/columns'
 import DropList from '@/components/DropList'
 import HamburgerMenu from '@/components/HamburgerMenu'
 import HelpButton from '@/components/HelpButton'
@@ -449,8 +449,9 @@ export default {
       ].filter(column => column)
     },
 
+    // least width of the table, which stretched columns can shrink down to
     tableWidth() {
-      return this.columns.reduce((width, column) => width + this.colWidth(column.name), 0)
+      return this.columns.reduce((width, column) => width + this.leastWidth(column.name), 0)
     },
 
     stretching() {
@@ -668,6 +669,10 @@ export default {
       return !this.widths[column] && (column === 'job' || column === 'args' || column.startsWith('arg:'))
     },
 
+    leastWidth(column) {
+      return this.stretches(column) ? STRETCH_MIN_WIDTH : this.colWidth(column)
+    },
+
     // sizes the dom while dragging so rows don't rerender then saves the width on release
     startResize(column, index, event) {
       const table = this.$refs.table
@@ -676,7 +681,7 @@ export default {
       const x = event.clientX
       // a stretched column starts from the width it is drawn at
       const start = (this.stretches(column) && handle.parentElement.offsetWidth) || this.colWidth(column)
-      const others = this.tableWidth - this.colWidth(column)
+      const others = this.tableWidth - this.leastWidth(column)
       const fills = this.columns.some(c => c.name !== column && this.stretches(c.name))
       const before = [col.style.width, table.style.minWidth]
       let width = start
