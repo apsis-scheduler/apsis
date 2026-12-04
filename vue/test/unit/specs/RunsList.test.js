@@ -85,13 +85,36 @@ describe('RunsList.vue', () => {
     window.dispatchEvent(new MouseEvent('mousemove', {clientX: 160}))
     window.dispatchEvent(new MouseEvent('mouseup'))
     await vm.$nextTick()
-    expect(col()).toBe(parseInt(start) + 60 + 'px')
+    expect(col()).toBe(columnWidth({}, 'job') + 60 + 'px')
     expect(mountRunsList({}).$el.querySelector('col').style.width).toBe(col())
 
     handle.dispatchEvent(new MouseEvent('dblclick'))
     await vm.$nextTick()
     expect(col()).toBe(start)
     expect(mountRunsList({}).$el.querySelector('col').style.width).toBe(start)
+  })
+
+  it('gives the spare room to job and args columns until each gets a width', async () => {
+    for (const argColumnStyle of ['combined', 'separate']) {
+      localStorage.clear()
+      const vm = mountRunsList({argColumnStyle})
+      const cols = vm.$el.querySelectorAll('col')
+      const headers = Array.from(vm.$el.querySelectorAll('thead th'))
+      const stretched = () => headers.filter((th, i) => cols[i].style.width === '').map(th => th.className)
+      const args = argColumnStyle === 'combined' ? 'col-args' : 'col-arg'
+      expect(stretched()).toEqual(['col-job', args])
+      expect(vm.$refs.table.style.minWidth).toBe('100%')
+
+      for (const column of ['col-job', args]) {
+        vm.$el.querySelector(`th.${column} .col-resizer`).dispatchEvent(new MouseEvent('mousedown', {clientX: 0}))
+        window.dispatchEvent(new MouseEvent('mousemove', {clientX: 20}))
+        window.dispatchEvent(new MouseEvent('mouseup'))
+        await vm.$nextTick()
+      }
+      expect(stretched()).toEqual([])
+      expect(vm.$refs.table.style.minWidth).toBe('')
+    }
+    localStorage.clear()
   })
 
   it('keeps a width another tab saved', () => {

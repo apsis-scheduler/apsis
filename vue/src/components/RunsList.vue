@@ -135,13 +135,13 @@ div
   )
     table.runlist(
       ref="table"
-      :style="{ width: tableWidth + 'px' }"
+      :style="{ width: tableWidth + 'px', minWidth: stretching ? '100%' : null }"
     )
       colgroup
         col(
           v-for="column in columns"
           :key="column.name"
-          :style="{ width: colWidth(column.name) + 'px' }"
+          :style="stretches(column.name) ? null : { width: colWidth(column.name) + 'px' }"
         )
 
       thead
@@ -458,6 +458,10 @@ export default {
       return this.columns.reduce((width, column) => width + this.colWidth(column.name), 0)
     },
 
+    stretching() {
+      return this.columns.some(column => this.stretches(column.name))
+    },
+
     // Array of rerun groups, each an array of runs that are reruns of the
     // same run.  Groups are filtered by current filters, and sorted.
     allGroups() {
@@ -681,19 +685,30 @@ export default {
       return columnWidth(this.widths, column)
     },
 
+    // job and args columns share the room the others leave until they get a saved width
+    stretches(column) {
+      return !this.widths[column] && (column === 'job' || column === 'args' || column.startsWith('arg:'))
+    },
+
     // sizes the dom while dragging so rows don't rerender then saves the width on release
     startResize(column, index, event) {
       const table = this.$refs.table
       const col = table.querySelector('colgroup').children[index]
       const handle = event.currentTarget
       const x = event.clientX
-      const start = this.colWidth(column)
-      const others = this.tableWidth - start
+      // a stretched column starts from the width it is drawn at
+      const start = (this.stretches(column) && handle.parentElement.offsetWidth) || this.colWidth(column)
+      const others = this.tableWidth - this.colWidth(column)
+      const fills = this.columns.some(c => c.name !== column && this.stretches(c.name))
+      const before = [col.style.width, table.style.minWidth]
       let width = start
       const move = e => {
         width = dragWidth(start, e.clientX - x)
         col.style.width = width + 'px'
         table.style.width = others + width + 'px'
+        // no column is left to take the spare room
+        if (!fills)
+          table.style.minWidth = ''
       }
       const up = () => {
         window.removeEventListener('mousemove', move)
@@ -705,6 +720,8 @@ export default {
           this.widths = {...loadWidths(), [column]: width}
           saveWidths(this.widths)
         }
+        else
+          [col.style.width, table.style.minWidth] = before
       }
       table.classList.add('resizing')
       handle.classList.add('active')
