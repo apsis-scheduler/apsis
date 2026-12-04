@@ -128,11 +128,7 @@ div
         div &nbsp;
 
 
-  div.runlist(
-    ref="pane"
-    :class="{ pane: fillWindow }"
-    :style="fillWindow ? { height: 'calc(100vh - ' + paneTop + 'px - 1rem)' } : null"
-  )
+  div.runlist(:class="{ pane: fillWindow }")
     table.runlist(
       ref="table"
       :style="{ width: tableWidth + 'px', minWidth: stretching ? '100%' : null }"
@@ -341,7 +337,7 @@ export default {
     // If true, show a row indicating the current time.
     nowIndicator: {type: Boolean, default: true},
 
-    // If true, the table scrolls in a pane that fills the rest of the window.
+    // If true, the table scrolls in a pane up to as tall as the window.
     fillWindow: {type: Boolean, default: false},
     // if true, show the run window from the summary socket once it arrives
     windowed: {type: Boolean, default: false},
@@ -369,7 +365,6 @@ export default {
 
   data() {
     return {
-      paneTop: 0,
       store,
       // If true, show profiling on console.log.
       profile: false,
@@ -657,24 +652,7 @@ export default {
 
   },
 
-  mounted() {
-    if (this.fillWindow) {
-      // the body resizes with the window and with anything above the pane
-      this.paneObserver = new ResizeObserver(this.measurePane)
-      this.paneObserver.observe(document.body)
-    }
-  },
-
-  beforeDestroy() {
-    if (this.paneObserver)
-      this.paneObserver.disconnect()
-  },
-
   methods: {
-    measurePane() {
-      this.paneTop = this.$refs.pane.getBoundingClientRect().top + window.scrollY
-    },
-
     formatElapsed,
     arrayToArgs,
     argsToArray,
@@ -1032,7 +1010,8 @@ div.runlist {
 
   &.pane {
     overflow: auto;
-    min-height: 20rem;
+    // the page scrolls the filters away and then the pane fills the window
+    max-height: calc(100vh - 1rem);
     // keeps the operations menu next to its row when scrolled
     position: relative;
 

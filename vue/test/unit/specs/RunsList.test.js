@@ -133,27 +133,9 @@ describe('RunsList.vue', () => {
     expect(loadWidths()).toEqual({run: columnWidth({}, 'run') + 30})
   })
 
-  it('fills the rest of the window with the table pane only when asked', async () => {
-    let observer = null
-    window.ResizeObserver = class {
-      constructor(callback) { observer = this; this.callback = callback }
-      observe(target) { this.target = target }
-      disconnect() { observer = null }
-    }
-    const plain = mountRunsList({})
-    expect(plain.$refs.pane.classList.contains('pane')).toBe(false)
-    plain.$destroy()
-
-    const vm = mountRunsList({fillWindow: true})
-    const pane = vm.$refs.pane
-    expect(pane.classList.contains('pane')).toBe(true)
-    expect(observer.target).toBe(document.body)
-
-    pane.getBoundingClientRect = () => ({top: 300})
-    observer.callback()
-    expect(vm.paneTop).toBe(300)
-
-    vm.$destroy()
-    expect(observer).toBe(null)
+  it('scrolls the table in a pane only when asked', () => {
+    const pane = propsData => mountRunsList(propsData).$el.querySelector('div.runlist').classList.contains('pane')
+    expect(pane({})).toBe(false)
+    expect(pane({fillWindow: true})).toBe(true)
   })
 })
