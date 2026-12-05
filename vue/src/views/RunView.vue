@@ -198,7 +198,9 @@ export default {
     },
 
     retry() {
-      return this.run && this.run.meta ? this.run.meta.retry : undefined
+      // the updates socket carries newer metadata than the fetched run
+      const meta = this.meta || (this.run && this.run.meta)
+      return meta ? meta.retry : undefined
     },
   },
 
@@ -323,6 +325,7 @@ export default {
       // single run API can't find it.
       this.run = store.state.runs.get(this.run_id) || null
       this.runSummary = null
+      this.meta = null
 
       this.outputMetadata = null
       this.outputData = null

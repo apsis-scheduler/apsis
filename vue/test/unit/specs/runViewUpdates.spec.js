@@ -70,6 +70,24 @@ describe('RunView run updates', () => {
     expect(vm.run).toBe(run)
   })
 
+  test('retry metadata follows the updates socket', async () => {
+    const [parent, vm] = mount('r1')
+    await respond('r1', ok({...FULL, meta: {retry: {attempt: 0, count: 2, pending: false}}}))
+    expect(vm.retry.pending).toBe(false)
+
+    // the run fails and its retry is scheduled
+    const retry = {attempt: 0, count: 2, pending: true, next: 'r2'}
+    runSocket().onMessage({data: JSON.stringify({run: {...SUMMARY, state: 'failure'}, meta: {retry}})})
+    expect(vm.retry).toEqual(retry)
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    // moving to its retry drops this run's metadata
+    parent.run_id = 'r2'
+    await flush()
+    vm.initRun()
+    expect(vm.retry).toBe(undefined)
+  })
+
   test('a summary before the fetch response is applied to it', async () => {
     const [, vm] = mount('r1')
     sendSummary(SUMMARY)
