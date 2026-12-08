@@ -75,6 +75,26 @@ class TestUnavailableProgram:
         restored_jso = program.to_jso()
         assert restored_jso == original_jso
 
+    def test_rollbackable_type_with_unknown_field_loads(self):
+        """
+        A record written by a newer version, with a field this version does not
+        accept, loads as UnavailableProgram and round-trips unchanged.
+        """
+        original_jso = {
+            "type": "apsis.program.procstar.aws.ecs_agent.BoundProcstarECSProgram",
+            "argv": ["/usr/bin/echo", "hi"],
+            "field_from_a_later_version": ["x"],
+        }
+        program = Program.from_jso(original_jso.copy())
+        assert isinstance(program, UnavailableProgram)
+        assert program.type_name == original_jso["type"]
+        assert program.to_jso() == original_jso
+
+    def test_non_rollbackable_type_with_unknown_field_raises(self):
+        with pytest.raises(SchemaError) as exc_info:
+            Program.from_jso({"type": "no-op", "field_from_a_later_version": "x"})
+        assert "unexpected keys" in str(exc_info.value)
+
     def test_unavailable_program_bind_raises_error(self, rollbackable_types):
         jso = {
             "type": "apsis.program.future.RolledBackProgram",

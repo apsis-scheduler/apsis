@@ -311,7 +311,16 @@ class Program(TypedJso):
         if not issubclass(type_cls, cls):
             raise SchemaError(f"type {type_cls} not a {cls}")
 
-        return type_cls.from_jso(jso)
+        try:
+            return type_cls.from_jso(jso)
+        except SchemaError as exc:
+            if type_name in cls.ROLLBACKABLE_PROGRAM_TYPES:
+                # Known type, but this version can't parse the record: typically
+                # a run that used a field added in a later version, after a
+                # rollback.  Return a placeholder rather than failing startup.
+                log.warning(f"unavailable program: {type_name}: {exc}")
+                return UnavailableProgram(type_name, jso)
+            raise
 
     def run(self, run_id, cfg) -> RunningProgram:
         """
@@ -386,8 +395,10 @@ class UnavailableProgram(Program):
     Placeholder for known program types that cannot be loaded.
 
     This is a safety net for rollback scenarios. When a program type is listed
-    in ROLLBACKABLE_PROGRAM_TYPES but cannot be loaded (e.g., after rolling
-    back a feature), this placeholder is used instead of crashing Apsis.
+    in ROLLBACKABLE_PROGRAM_TYPES but cannot be loaded, either because the type
+    itself is missing or because the record has fields this version does not
+    accept (e.g., after rolling back a feature), this placeholder is used
+    instead of crashing Apsis.
 
     IMPORTANT: This only applies to types explicitly listed in
     ROLLBACKABLE_PROGRAM_TYPES. Unknown/unexpected types will still raise
