@@ -1,5 +1,6 @@
 """Unit tests for UnavailableProgram rollback safety net."""
 
+import ora
 import pytest
 
 from apsis.exc import SchemaError
@@ -9,6 +10,9 @@ from apsis.program.base import (
     _UnavailableRunningProgram,
     ProgramError,
 )
+from apsis.runs import Instance, Run
+from apsis.sqlite import SqliteDB
+from apsis.states import State
 
 
 @pytest.fixture
@@ -94,6 +98,43 @@ class TestUnavailableProgram:
         with pytest.raises(SchemaError) as exc_info:
             Program.from_jso({"type": "no-op", "field_from_a_later_version": "x"})
         assert "unexpected keys" in str(exc_info.value)
+
+    def test_run_with_unknown_field_restores_from_db(self, tmp_path):
+        """
+        Rollback scenario at the database level: a run record written by a newer
+        version, whose program has a field this version does not accept, is
+        restored as UnavailableProgram with its data intact, while a record of a
+        non-rollbackable type with such a field still fails to load.
+        """
+        newer_jso = {
+            "type": "apsis.program.procstar.aws.ecs_agent.BoundProcstarECSProgram",
+            "argv": ["/usr/bin/echo", "hi"],
+            "field_from_a_later_version": ["x"],
+        }
+        path = tmp_path / "apsis.db"
+        SqliteDB.create(path)
+        db = SqliteDB.open(path)
+        # UnavailableProgram.to_jso writes the record exactly as the newer version did.
+        for run_id, jso in (
+            ("r1", newer_jso),
+            ("r2", {"type": "no-op", "field_from_a_later_version": "x"}),
+        ):
+            run = Run(Instance("job", {}))
+            run.run_id = run_id
+            run.timestamp = ora.now()
+            run.state = State.running
+            run.program = UnavailableProgram(
+                jso["type"], {k: v for k, v in jso.items() if k != "type"}
+            )
+            db.run_db.upsert(run)
+
+        restored = db.run_db.get("r1")
+        assert isinstance(restored.program, UnavailableProgram)
+        assert restored.program.to_jso() == newer_jso
+        assert restored.state == State.running
+
+        with pytest.raises(SchemaError):
+            db.run_db.get("r2")
 
     def test_unavailable_program_bind_raises_error(self, rollbackable_types):
         jso = {

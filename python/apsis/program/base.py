@@ -415,6 +415,15 @@ class UnavailableProgram(Program):
     - Attempting to run/restart transitions the run to error state
     - Original program data is preserved in the database (via to_jso)
     - Once the feature is re-deployed, runs will work normally again
+
+    Limits (what this does NOT do):
+    - A run that was running when the rollback happened also errors on
+      reconnect, and whatever it started (process, ECS task) is not stopped.
+      Reconcile such work before rerunning; re-deploying the feature does not
+      reconnect the errored run.
+    - Job YAML that uses the rolled-back field still fails to load, and Apsis
+      refuses to start with invalid jobs.  Roll back the job definitions
+      together with the release.
     """
 
     def __init__(self, type_name: str, jso: dict):
