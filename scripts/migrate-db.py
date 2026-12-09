@@ -198,7 +198,7 @@ def migrate_2_8_0(db: SqliteDB) -> None:
     conn.commit()
 
 
-def migrate_2_9_0(db: SqliteDB) -> None:
+def migrate_2_11_0(db: SqliteDB) -> None:
     """
     Add an index backing timestamp-range queries on runs.
     """
@@ -219,7 +219,7 @@ def main():
         migrate_2_4_0(db)
         migrate_2_4_5(db)
         migrate_2_8_0(db)
-        migrate_2_9_0(db)
+        migrate_2_11_0(db)
 
         db.conn.commit()
 
