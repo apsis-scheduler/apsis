@@ -59,6 +59,7 @@ export default {
   .burger {
     width: 40px;
     border: 1px solid $global-frame-color;
+    text-align: center;
   }
 }
 
