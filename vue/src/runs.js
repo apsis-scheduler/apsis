@@ -1,4 +1,4 @@
-import { isEqual, mapValues, sortBy, toPairs } from 'lodash'
+import { isEqual, mapValues, pick, sortBy, toPairs } from 'lodash'
 
 export function joinArgs(args) {
   return toPairs(args).map(([n, v]) => n + '=' + v).join(', ')
@@ -37,6 +37,20 @@ function groupKey(run) {
  */
 function timeKey(run) {
   return run.times.schedule || run.times.running || run.times.error
+}
+
+/**
+ * Applies a run summary from the run updates socket to a run.
+ *
+ * Fields in the summary replace those in `run`, and of the rest only the
+ * fields not carried by summaries are kept.
+ *
+ * @param {object} run - full run or run summary
+ * @param {object} summary - run summary
+ * @returns a frozen run
+ */
+export function applyRunSummary(run, summary) {
+  return Object.freeze({...summary, ...pick(run, ['conds', 'actions', 'meta', 'program'])})
 }
 
 let nextSeq = 0
@@ -237,6 +251,23 @@ export const OPERATIONS = {
 
 export function sortStates(states) {
   return sortBy(states, s => STATES.indexOf(s))
+}
+
+/**
+ * Describes the attempt of a run with `state` and `retry` metadata.
+ *
+ * @param retry - `{attempt, count, original, pending}` from `run.meta.retry`,
+ *   or undefined for a run of a job with no retry setting
+ * @returns e.g. "attempt 2 of 3, retry scheduled", or null with no `retry`
+ */
+export function retryAttempt(retry, state) {
+  if (!retry)
+    return null
+  const total = Math.max(retry.count, retry.attempt) + 1
+  let text = 'attempt ' + (retry.attempt + 1) + ' of ' + total
+  if (state === 'failure' || state === 'error')
+    text += retry.pending ? ', retry scheduled' : retry.attempt + 1 === total ? ', no retries left' : ', not retried'
+  return text
 }
 
 /**
