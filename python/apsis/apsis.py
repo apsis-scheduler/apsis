@@ -464,7 +464,7 @@ class Apsis:
     # FIXME: Move the API elsewhere.
 
     async def schedule(
-        self, time, inst, *, expected=False, stop_time=None, user: str | None = None
+        self, time, inst, *, expected=False, stop_time=None, meta={}, user: str | None = None
     ):
         """
         Creates and schedules a new run.
@@ -476,6 +476,8 @@ class Apsis:
           is run now, instead of scheduled.
         :param stop_time:
           If not none, time at which to stop the program.
+        :param meta:
+          Initial run metadata.
         :param user:
           If not none, user who scheduled the run, recorded in the run log.
         :return:
@@ -492,6 +494,7 @@ class Apsis:
         # Create the run and add it to the run store, which assigns it a run ID
         # and persists it.
         run = Run(inst, expected=expected)
+        run.meta.update(meta)
         # runs that fail to validate or bind keep their schedule time
         run.times["schedule"] = times["schedule"]
         self.run_store.add(run)
@@ -697,18 +700,20 @@ class Apsis:
         self.run_store.get(run_id)
         return self.__db.run_log_db.query(run_id=run_id)
 
-    async def rerun(self, run, *, time=None, user: str | None = None):
+    async def rerun(self, run, *, time=None, meta={}, user: str | None = None):
         """
         Creates a rerun of `run`.
 
         :param time:
           The time at which to schedule the rerun.  If `None`, runs the rerun
           immediately.
+        :param meta:
+          Initial metadata for the rerun.
         """
         # Create the new run.
         log.info(f"rerun: {run.run_id} at {time or 'now'}")
         new_run = await self.schedule(
-            time, run.inst, stop_time=run.times.get("stop", None), user=user
+            time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user
         )
         self.run_log.info(new_run, by_user(f"scheduled as rerun of {run.run_id}", user))
         return new_run
@@ -762,6 +767,7 @@ class Apsis:
             raise RuntimeError("no running program to send signal to")
 
         self.run_log.info(run, by_user(f"sending {signal.name}", user))
+        self._update_metadata(run, {"signals": run.meta.get("signals", []) + [signal.name]})
         try:
             await running_program.signal(signal)
         except Exception:

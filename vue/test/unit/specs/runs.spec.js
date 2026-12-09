@@ -26,6 +26,32 @@ describe('filters', () => {
   })
 })
 
+describe('applyRunSummary', () => {
+  test('takes summary fields and keeps full run fields', () => {
+    const run = {
+      run_id: 'r1',
+      state: 'scheduled',
+      expected: true,
+      conds: [{str: 'dep'}],
+      actions: [],
+      meta: {job: {labels: ['a']}},
+      program: {str: 'echo'},
+    }
+    const summary = {run_id: 'r1', state: 'running', times: {running: 't'}}
+    const merged = runs.applyRunSummary(run, summary)
+    expect(merged).toEqual({
+      run_id: 'r1',
+      state: 'running',
+      times: {running: 't'},
+      conds: [{str: 'dep'}],
+      actions: [],
+      meta: {job: {labels: ['a']}},
+      program: {str: 'echo'},
+    })
+    expect(Object.isFrozen(merged)).toBe(true)
+  })
+})
+
 describe('run windows', () => {
   const run = (run_id, state) => ({
     run_id, job_id: 'a', args: {}, state, times: {schedule: '2026-10-14T00:00:00+00:00'},
@@ -182,4 +208,13 @@ test('isRunWindowStale', () => {
   // a window missing runs is stale and no window is not
   expect(runs.isRunWindowStale({...at('2026-10-14T10:00:00Z'), runWindowStale: true}, false)).toBe(true)
   expect(runs.isRunWindowStale(at('2026-10-14T10:00:00Z', null), true)).toBe(false)
+})
+
+test('retryAttempt describes the attempt and whether a retry is coming', () => {
+  expect(runs.retryAttempt(undefined, 'failure')).toBe(null)
+  expect(runs.retryAttempt({attempt: 1, count: 2, original: 'r100'}, 'running')).toBe('attempt 2 of 3')
+  expect(runs.retryAttempt({attempt: 0, count: 2, pending: true}, 'failure')).toBe('attempt 1 of 3, retry scheduled')
+  expect(runs.retryAttempt({attempt: 2, count: 2, original: 'r100', pending: false}, 'error')).toBe('attempt 3 of 3, no retries left')
+  expect(runs.retryAttempt({attempt: 2, count: 1, original: 'r100', pending: false}, 'failure')).toBe('attempt 3 of 3, no retries left')
+  expect(runs.retryAttempt({attempt: 0, count: 2, pending: false}, 'failure')).toBe('attempt 1 of 3, not retried')
 })
