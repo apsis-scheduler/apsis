@@ -1,6 +1,6 @@
 const KEY = 'apsis.runsList.columnWidths'
 
-// default pixel widths, "arg" covers each "arg:<param>" column
+// default pixel widths, where "arg" covers the column of every single arg
 const DEFAULT_WIDTHS = {
   job: 240,
   args: 160,

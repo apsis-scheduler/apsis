@@ -337,7 +337,7 @@ export default {
     // If true, show a row indicating the current time.
     nowIndicator: {type: Boolean, default: true},
 
-    // If true, the table scrolls in a pane up to as tall as the window.
+    // if true, the table scrolls in a pane up to as tall as the window
     fillWindow: {type: Boolean, default: false},
     // if true, show the run window from the summary socket once it arrives
     windowed: {type: Boolean, default: false},
