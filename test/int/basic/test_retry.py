@@ -228,3 +228,40 @@ def test_retry_skip_duplicate():
         runs = _wait_runs(svc, job.job_id, 2)
 
         assert [r["state"] for r in runs] == ["failure", "failure"]
+
+
+DEP = {"type": "dependency", "job_id": "fail", "states": ["success", "failure", "error"]}
+
+
+def test_dependency_waits_for_retry():
+    job = _job("fail", "exit 1", retry={"count": 1, "delay": 2})
+    dep = _job("dep", "exit 0", conds=(dict(DEP),))
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    dump_job(svc.jobs_dir, dep)
+    with svc, svc.agent():
+        svc.client.schedule(job.job_id, {})
+        dep_id = svc.client.schedule(dep.job_id, {})["run_id"]
+        runs = _wait_runs(svc, job.job_id, 2)
+        run = svc.wait_run(dep_id)
+
+        assert run["state"] == "success"
+        assert Time(run["times"]["running"]) >= Time(runs[1]["times"]["failure"])
+
+
+def test_dependency_retry_skipped():
+    job = _job("fail", "exit 1", retry={"count": 1, "delay": 30})
+    dep = _job("dep", "exit 0", conds=(dict(DEP),))
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    dump_job(svc.jobs_dir, dep)
+    with svc, svc.agent():
+        r0 = svc.client.schedule(job.job_id, {})["run_id"]
+        dep_id = svc.client.schedule(dep.job_id, {})["run_id"]
+        assert svc.wait_run(r0)["state"] == "failure"
+        (r1,) = (r for r in svc.client.get_runs(job_id=job.job_id) if r != r0)
+        svc.client.skip(r1)
+        run = svc.wait_run(dep_id, timeout=10)
+
+        assert run["state"] == "success"
+        assert Time(run["times"]["running"]) >= Time(svc.client.get_run(r1)["times"]["skipped"])

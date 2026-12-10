@@ -2,7 +2,7 @@ import logging
 
 from apsis.lib.json import check_schema
 from apsis.lib.py import format_ctor, iterize
-from apsis.runs import Instance, get_bind_args, template_expand
+from apsis.runs import Instance, Run, get_bind_args, template_expand
 from apsis.states import State, reachable, state_names
 from .base import RunStoreCondition, _bind
 
@@ -13,6 +13,21 @@ log = logging.getLogger(__name__)
 
 def join_states(states):
     return "|".join(s.name for s in sorted(states, key=lambda s: s.value))
+
+
+RETRIED_STATES = frozenset({State.failure, State.error})
+UNFINISHED_STATES = frozenset(s for s in State if not s.finished)
+
+
+def _retry_pending(run: Run, unfinished: set[str]) -> bool:
+    """Returns true if `run` failed or errored and its retry is among the `unfinished` run IDs."""
+    retry = run.meta.get("retry")
+    return (
+        run.state in RETRIED_STATES
+        and isinstance(retry, dict)
+        and retry.get("pending") is True
+        and retry.get("next") in unfinished
+    )
 
 
 class Dependency(RunStoreCondition):
@@ -114,6 +129,8 @@ class Dependency(RunStoreCondition):
     async def wait(self, run_store):
         # Wait for a matching run to transition into a matching state.
         relevant_states = self.exist | self.states if self.exist else self.states
+        if self.states & RETRIED_STATES:
+            relevant_states |= UNFINISHED_STATES
         with run_store.publisher.subscription(
             predicate=lambda m: m.job_id == self.job_id and m.args == self.args
         ) as sub:
@@ -123,7 +140,8 @@ class Dependency(RunStoreCondition):
                 )
 
                 # Is the dependency satisfied?
-                if any(r.state in self.states for r in runs):
+                unfinished = {r.run_id for r in runs if not r.state.finished}
+                if any(r.state in self.states and not _retry_pending(r, unfinished) for r in runs):
                     return True
 
                 # Check for runs in exist states, if indicated.
