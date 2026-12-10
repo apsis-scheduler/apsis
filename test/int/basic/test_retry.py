@@ -249,6 +249,22 @@ def test_dependency_waits_for_retry():
         assert Time(run["times"]["running"]) >= Time(runs[1]["times"]["failure"])
 
 
+def test_dependency_waits_for_last_retry():
+    job = _job("fail", "exit 1", retry={"count": 2, "delay": 2})
+    dep = _job("dep", "exit 0", conds=(dict(DEP),))
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, job)
+    dump_job(svc.jobs_dir, dep)
+    with svc, svc.agent():
+        svc.client.schedule(job.job_id, {})
+        dep_id = svc.client.schedule(dep.job_id, {})["run_id"]
+        runs = _wait_runs(svc, job.job_id, 3)
+        run = svc.wait_run(dep_id)
+
+        assert run["state"] == "success"
+        assert Time(run["times"]["running"]) >= Time(runs[2]["times"]["failure"])
+
+
 def test_dependency_retry_skipped():
     job = _job("fail", "exit 1", retry={"count": 1, "delay": 30})
     dep = _job("dep", "exit 0", conds=(dict(DEP),))

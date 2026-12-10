@@ -19,15 +19,13 @@ RETRIED_STATES = frozenset({State.failure, State.error})
 UNFINISHED_STATES = frozenset(s for s in State if not s.finished)
 
 
-def _retry_pending(run: Run, unfinished: set[str]) -> bool:
-    """Returns true if `run` failed or errored and its retry is among the `unfinished` run IDs."""
+def _retry_pending(run: Run, roots: set[str]) -> bool:
+    """Returns true if `run` failed or errored with a retry pending and its chain root is in `roots`."""
     retry = run.meta.get("retry")
-    return (
-        run.state in RETRIED_STATES
-        and isinstance(retry, dict)
-        and retry.get("pending") is True
-        and retry.get("next") in unfinished
-    )
+    if run.state not in RETRIED_STATES or not isinstance(retry, dict):
+        return False
+    root = retry.get("original", run.run_id)
+    return retry.get("pending") is True and isinstance(root, str) and root in roots
 
 
 class Dependency(RunStoreCondition):
@@ -140,8 +138,14 @@ class Dependency(RunStoreCondition):
                 )
 
                 # Is the dependency satisfied?
-                unfinished = {r.run_id for r in runs if not r.state.finished}
-                if any(r.state in self.states and not _retry_pending(r, unfinished) for r in runs):
+                roots = {
+                    r.meta["retry"]["original"]
+                    for r in runs
+                    if not r.state.finished
+                    and isinstance(r.meta.get("retry"), dict)
+                    and isinstance(r.meta["retry"].get("original"), str)
+                }
+                if any(r.state in self.states and not _retry_pending(r, roots) for r in runs):
                     return True
 
                 # Check for runs in exist states, if indicated.

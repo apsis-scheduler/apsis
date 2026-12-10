@@ -63,8 +63,9 @@ run arises.  You can specify another target state or set of states:
             label: foobar
         states: ["success", "failure"]
 
-A run that failed or errored and has a retry scheduled doesn't satisfy the
-dependency until its retry finishes, and the retry is then judged the same way.
+If a run that failed or errored has a retry scheduled, the dependency waits
+until its last retry finishes, but if a retry is skipped it goes ahead on the
+failure.
 
 This condition does not actually create the dependency run.  You must create that
 run elsewhere, usually by scheduling it.  If the run doesn't exist at all, the
