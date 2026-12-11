@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from typing import Dict, List, Optional
 
 import boto3
@@ -32,6 +33,39 @@ GP3_MAX_IOPS = 16000
 GP3_IOPS_PER_GIB = 500  # Max ratio: 500 IOPS per GiB
 GP3_MAX_THROUGHPUT_MIB = 1000  # MiB/s
 GP3_THROUGHPUT_PER_IOPS = 0.25  # Max ratio: 0.25 MiB/s per IOPS
+
+
+# Zone names are interpolated into a cluster query expression, so only literal
+# names are allowed, e.g. `us-east-1a` or `us-west-2-lax-1a`.
+AVAILABILITY_ZONE_RE = re.compile(r"[a-z0-9-]+")
+
+
+def check_availability_zones(availability_zones: List[str]) -> List[str]:
+    """
+    Checks that each item is a literal availability zone name.
+
+    :raise ValueError:
+      If any item is not a literal zone name.
+    """
+    zones = list(availability_zones)
+    invalid = [
+        z for z in zones if not isinstance(z, str) or AVAILABILITY_ZONE_RE.fullmatch(z) is None
+    ]
+    if invalid:
+        raise ValueError(f"invalid availability zone names: {invalid!r}")
+    return zones
+
+
+def availability_zone_constraint(availability_zones: List[str]) -> Dict:
+    """
+    Returns the ECS placement constraint that restricts a task to container
+    instances in any of `availability_zones`.
+    """
+    zones = check_availability_zones(availability_zones)
+    return {
+        "type": "memberOf",
+        "expression": f"attribute:ecs.availability-zone in [{', '.join(zones)}]",
+    }
 
 
 class ECSTaskManager:
@@ -93,6 +127,7 @@ class ECSTaskManager:
         command_override: Optional[List[str]] = None,
         tags: Optional[List[Dict[str, str]]] = None,
         task_role_arn: Optional[str] = None,
+        availability_zones: Optional[List[str]] = None,
     ) -> str:
         memory_mib = int(mem_gb * GB_TO_MIB)
         cpu_units = int(vcpu * 1024)
@@ -132,6 +167,11 @@ class ECSTaskManager:
             "volumeConfigurations": volume_configurations,
             "overrides": overrides,
         }
+
+        if availability_zones:
+            run_task_params["placementConstraints"] = [
+                availability_zone_constraint(availability_zones)
+            ]
 
         if tags:
             run_task_params["tags"] = tags
