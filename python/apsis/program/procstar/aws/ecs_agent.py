@@ -17,7 +17,7 @@ from apsis.program.process import BoundStop, Stop
 from apsis.program.procstar.agent import BaseRunningProcstarProgram
 from apsis.runs import join_args, template_expand
 
-from .ecs import ECSTaskManager
+from .ecs import ECSTaskManager, check_availability_zones
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,57 @@ class Argv:
 RunSpec = Union[ShellCommand, Argv]
 
 
+def _is_template(value: str) -> bool:
+    return "{{" in value or "{%" in value
+
+
+def _parse_availability_zones(value) -> Optional[list[str]]:
+    """
+    Parses an `availability_zones` value: a list of zone names, or a single
+    string of comma-separated zone names.  Items may be templates; items that
+    are not templates must already be literal zone names, so that a bad job
+    definition is rejected when the job is loaded rather than at every run.
+    """
+    if value is None:
+        return None
+    zones = [value] if isinstance(value, str) else value
+    if (
+        not isinstance(zones, (list, tuple))
+        or len(zones) == 0
+        or not all(isinstance(z, str) and z.strip() for z in zones)
+    ):
+        raise SchemaError(f"availability_zones must be a non-empty list of strings: {value!r}")
+    zones = [z.strip() for z in zones]
+    for item in zones:
+        if _is_template(item):
+            continue  # checked when the run is bound
+        names = [z.strip() for z in item.split(",") if z.strip()]
+        if len(names) == 0:
+            raise SchemaError(f"availability_zones item has no zone names: {item!r}")
+        try:
+            check_availability_zones(names)
+        except ValueError as exc:
+            raise SchemaError(f"availability_zones: {exc}")
+    return zones
+
+
+def expand_availability_zones(zones, args: Dict[str, Any]) -> Optional[list[str]]:
+    """
+    Expands templates in `zones` with `args`, splits comma-separated items, and
+    checks that the results are literal zone names.
+
+    :raise ValueError:
+      If no zones result, or any is not a literal zone name.
+    """
+    if zones is None:
+        return None
+    expanded = [z.strip() for t in zones for z in template_expand(t, args).split(",")]
+    expanded = [z for z in expanded if z]
+    if len(expanded) == 0:
+        raise ValueError(f"availability_zones expanded to no zones: {zones!r}")
+    return check_availability_zones(expanded)
+
+
 class ProcstarECSProgram(Program):
     def __init__(
         self,
@@ -64,6 +115,7 @@ class ProcstarECSProgram(Program):
         disk_gb=None,
         role: Optional[str] = None,
         task_definition: Optional[str] = None,
+        availability_zones: Optional[list[str]] = None,
     ):
         super().__init__()
         self.run_spec = run_spec
@@ -74,6 +126,7 @@ class ProcstarECSProgram(Program):
         self.disk_gb = disk_gb
         self.role = role
         self.task_definition = task_definition
+        self.availability_zones = _parse_availability_zones(availability_zones)
 
     def _bind(self, argv, args: Dict[str, Any]) -> "BoundProcstarECSProgram":
         expanded_mem_gb = None
@@ -100,6 +153,7 @@ class ProcstarECSProgram(Program):
             disk_gb=expanded_disk_gb,
             role=or_none(template_expand)(self.role, args),
             task_definition=or_none(template_expand)(self.task_definition, args),
+            availability_zones=expand_availability_zones(self.availability_zones, args),
         )
 
     def bind(self, args: Dict[str, Any]) -> "BoundProcstarECSProgram":
@@ -117,6 +171,7 @@ class ProcstarECSProgram(Program):
             disk_gb = pop("disk_gb", default=None)
             role = pop("role", default=None)
             task_definition = pop("task_definition", default=None)
+            availability_zones = pop("availability_zones", default=None)
 
         if command is not None and argv is not None:
             raise SchemaError("specify either 'command' or 'argv', not both")
@@ -136,6 +191,7 @@ class ProcstarECSProgram(Program):
             disk_gb=disk_gb,
             role=role,
             task_definition=task_definition,
+            availability_zones=availability_zones,
         )
 
     def to_jso(self):
@@ -156,6 +212,8 @@ class ProcstarECSProgram(Program):
             jso["role"] = self.role
         if self.task_definition is not None:
             jso["task_definition"] = self.task_definition
+        if self.availability_zones is not None:
+            jso["availability_zones"] = self.availability_zones
         return jso
 
 
@@ -174,6 +232,7 @@ class BoundProcstarECSProgram(Program):
         disk_gb: Optional[int] = None,
         role: Optional[str] = None,
         task_definition: Optional[str] = None,
+        availability_zones: Optional[list[str]] = None,
     ):
         self.argv = [str(a) for a in argv]
         self.stop = stop
@@ -183,6 +242,9 @@ class BoundProcstarECSProgram(Program):
         self.disk_gb = disk_gb
         self.role = role
         self.task_definition = task_definition
+        self.availability_zones = (
+            None if availability_zones is None else [str(z) for z in availability_zones]
+        )
         # ECS programs don't have a predefined group_id - it's generated per-run
         self.group_id = None
 
@@ -199,6 +261,7 @@ class BoundProcstarECSProgram(Program):
             | ifkey("disk_gb", self.disk_gb, None)
             | ifkey("role", self.role, None)
             | ifkey("task_definition", self.task_definition, None)
+            | ifkey("availability_zones", self.availability_zones, None)
         )
         if self.timeout is not None:
             jso["timeout"] = self.timeout.to_jso()
@@ -215,6 +278,7 @@ class BoundProcstarECSProgram(Program):
             disk_gb = pop("disk_gb", default=None)
             role = pop("role", default=None)
             task_definition = pop("task_definition", default=None)
+            availability_zones = pop("availability_zones", default=None)
         return cls(
             argv,
             stop=stop,
@@ -224,6 +288,7 @@ class BoundProcstarECSProgram(Program):
             disk_gb=disk_gb,
             role=role,
             task_definition=task_definition,
+            availability_zones=availability_zones,
         )
 
     def run(self, run_id: str, cfg) -> "RunningProcstarECSProgram":
@@ -266,6 +331,8 @@ class RunningProcstarECSProgram(BaseRunningProcstarProgram):
         retain_ebs = ecs_cfg.get("retain_ebs", False)
         self.max_mem_gb = ecs_cfg.get("max_mem_gb")
         self.max_vcpu = ecs_cfg.get("max_vcpu")
+        # Zones the cluster has capacity in; None means don't validate.
+        self.cluster_availability_zones = ecs_cfg.get("availability_zones")
 
         self.task_arn: Optional[str] = run_state.get("task_arn") if run_state else None
         self.ecs_manager = ECSTaskManager(
@@ -294,7 +361,8 @@ class RunningProcstarECSProgram(BaseRunningProcstarProgram):
                 "container_name": self.container_name,
                 "log_group": self.log_group,
                 "log_stream": log_stream,
-            },
+            }
+            | ifkey("availability_zones", self.program.availability_zones, None),
         }
 
     async def _pre_start(self, proc_id):
@@ -310,6 +378,15 @@ class RunningProcstarECSProgram(BaseRunningProcstarProgram):
         if self.max_vcpu is not None and vcpu > self.max_vcpu:
             raise ValueError(f"Requested vCPU {vcpu} exceeds cluster maximum {self.max_vcpu}")
 
+        availability_zones = self.program.availability_zones
+        if availability_zones and self.cluster_availability_zones is not None:
+            unknown = sorted(set(availability_zones) - set(self.cluster_availability_zones))
+            if unknown:
+                raise ValueError(
+                    f"Requested availability zones {unknown} are not in the cluster "
+                    f"availability zones {list(self.cluster_availability_zones)}"
+                )
+
         log.info(f"Launching ECS task for run {self.run_id} on cluster {self.cluster_name}")
         env_vars = {
             "APSIS_RUN_ID": self.run_id,
@@ -323,6 +400,7 @@ class RunningProcstarECSProgram(BaseRunningProcstarProgram):
             disk_gb=disk_gb,
             tags=[{"key": "apsis-run-id", "value": self.run_id}],
             task_role_arn=self.iam_role_arn,
+            availability_zones=availability_zones,
         )
         log.info(f"ECS task started with ARN: {self.task_arn}")
         return self._get_base_metadata()

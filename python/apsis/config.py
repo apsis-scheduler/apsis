@@ -90,6 +90,13 @@ def check(cfg, base_path: Path):
             raise ValueError(
                 f"procstar.agent.ecs config is missing required keys: {', '.join(missing_keys)}"
             )
+        zones = ecs_cfg.get("availability_zones")
+        if zones is not None and (
+            not isinstance(zones, (list, tuple))
+            or len(zones) == 0
+            or not all(isinstance(z, str) for z in zones)
+        ):
+            raise ValueError("procstar.agent.ecs.availability_zones must be a list of strings")
 
     # runs_lookback → runs.lookback
     try:
