@@ -158,17 +158,16 @@ div
         tr(v-if="loading")
           td.note(:colspan="columns.length") Loading runs.
         tr(v-else-if="groups.groups.length == 0")
-          td.note(:colspan="columns.length") No runs.
+          td.note(:colspan="columns.length") {{ noRuns }}
         tr(v-else)
           td.spacer(:colspan="columns.length")
 
         tr(v-if="asc ? groups.earlierMore : groups.laterMore")
           td.note(:colspan="columns.length")
-            | {{ (asc ? groups.earlierStopped : groups.laterStopped) ? 'stopped looking for' : 'more' }}
-            | {{ asc ? 'earlier' : 'later' }} rows
+            | {{ edgeNote(asc ? 'earlier' : 'later') }}
             button(
               v-on:click="time = asc ? groups.earlierTime : groups.laterTime"
-            ) {{ asc ? 'Earlier' : 'Later' }}
+            ) {{ edgeButton(asc ? 'earlier' : 'later') }}
 
         template(v-for="run, i in groups.groups")
           tr(v-if="nowIndicator && i === groups.nowIndex")
@@ -238,11 +237,10 @@ div
 
         tr(v-if="asc ? groups.laterMore : groups.earlierMore")
           td.note(:colspan="columns.length")
-            | {{ (asc ? groups.laterStopped : groups.earlierStopped) ? 'stopped looking for' : 'more' }}
-            | {{ asc ? 'later' : 'earlier' }} rows
+            | {{ edgeNote(asc ? 'later' : 'earlier') }}
             button(
               v-on:click="time = asc ? groups.laterTime : groups.earlierTime"
-            ) {{ asc ? 'Later' : 'Earlier' }}
+            ) {{ edgeButton(asc ? 'later' : 'earlier') }}
 
 </template>
 
@@ -397,6 +395,18 @@ export default {
     // true while a new run window loads
     loading() {
       return this.windowed && this.store.state.scopeLoading
+    },
+
+    // says there are no runs, with the times a run window looked between
+    noRuns() {
+      const { earlier, later } = this.runWindow || {}
+      if (earlier && later)
+        return `No runs between ${this.formatTime(earlier.time)} and ${this.formatTime(later.time)}.`
+      if (earlier)
+        return `No runs after ${this.formatTime(earlier.time)}.`
+      if (later)
+        return `No runs before ${this.formatTime(later.time)}.`
+      return 'No runs.'
     },
 
     /** Runs, after filtering.  */
@@ -654,6 +664,23 @@ export default {
   },
 
   methods: {
+    // says more rows lie past an edge, or how far the server looked there without finding any
+    edgeNote(direction) {
+      const earlier = direction === 'earlier'
+      const groups = this.groups
+      if (!(earlier ? groups.earlierStopped : groups.laterStopped))
+        return `more ${direction} rows`
+      const time = this.formatTime(earlier ? groups.earlierTime : groups.laterTime)
+      return earlier ? `no earlier rows back to ${time}` : `no later rows up to ${time}`
+    },
+
+    edgeButton(direction) {
+      const earlier = direction === 'earlier'
+      const stopped = earlier ? this.groups.earlierStopped : this.groups.laterStopped
+      const name = earlier ? 'Earlier' : 'Later'
+      return stopped ? `Look ${name.toLowerCase()}` : name
+    },
+
     formatElapsed,
     arrayToArgs,
     argsToArray,
