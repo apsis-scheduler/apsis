@@ -80,8 +80,7 @@ def _parse_calendar(expr: str) -> ora.Calendar:
     return cal
 
 
-# Cache calendars.  We assume on-disk calendars don't change during the
-# scheduler's lifetime.
+# cache calendars, assuming calendar files don't change while the scheduler runs
 @functools.cache
 def get_calendar(name):
     name = str(name)

@@ -1,3 +1,6 @@
+from collections.abc import Iterator
+from pathlib import Path
+
 import ora
 import ora.calendar
 import pytest
@@ -7,7 +10,7 @@ from apsis.lib.calendar import get_calendar
 # -------------------------------------------------------------------------------
 
 
-def weekdays(cal):
+def weekdays(cal: ora.Calendar) -> list[str]:
     """Returns the weekdays of the week of 2024-01-01 that are in `cal`."""
     monday = ora.Date(2024, 1, 1)
     return [format(d, "%a") for d in (monday + i for i in range(7)) if d in cal]
@@ -37,7 +40,7 @@ def test_expression_name():
 
 
 @pytest.fixture
-def file_calendars(tmp_path):
+def file_calendars(tmp_path: Path) -> Iterator[None]:
     """Points ora at a calendar dir with `hols` over 2024-01 and `later` over 2024-02."""
     (tmp_path / "hols.cal").write_text(
         "START 2024-01-01\nSTOP 2024-02-01\n2024-01-01\n2024-01-15\n"
