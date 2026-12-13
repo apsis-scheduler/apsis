@@ -34,7 +34,6 @@ def _response(status: int, content: bytes = b"{}") -> requests.Response:
 def clear_apsis_env(monkeypatch):
     monkeypatch.delenv("APSIS_URL", raising=False)
     monkeypatch.delenv("APSIS_HOST", raising=False)
-    monkeypatch.delenv("APSIS_KRB5CCNAME", raising=False)
 
 
 @pytest.mark.parametrize(
@@ -296,18 +295,9 @@ def test_negotiate_header_only_for_wss_with_requests_gssapi(monkeypatch):
     assert get_negotiate_headers("wss://apsis.example.com/x") == {}
 
 
-@pytest.mark.parametrize(
-    "env, store",
-    [
-        ({"APSIS_KRB5CCNAME": "FILE:/tmp/krb5cc_apsis"}, {"ccache": "FILE:/tmp/krb5cc_apsis"}),
-        ({}, None),
-    ],
-)
-def test_creds_from_apsis_krb5ccname(monkeypatch, env, store):
+def test_creds_from_default_cache(monkeypatch):
     gssapi = pytest.importorskip("gssapi")
     pytest.importorskip("requests_gssapi")
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
     monkeypatch.setattr(
         gssapi, "Credentials", lambda usage, **kw: Mock(lifetime=1, store=kw.get("store"))
     )
@@ -323,7 +313,7 @@ def test_creds_from_apsis_krb5ccname(monkeypatch, env, store):
     )
     Client(url="https://apsis.example.com").stats()
     get_negotiate_headers("wss://apsis.example.com/x")
-    assert [c.store for c in used] == [store, store]
+    assert [c.store for c in used] == [None, None]
 
 
 @pytest.mark.parametrize("failing", ["Credentials", "SecurityContext"])
