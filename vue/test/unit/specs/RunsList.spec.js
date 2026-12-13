@@ -69,6 +69,34 @@ describe('RunsList run window', () => {
     expect(Array.from(vm.$el.querySelectorAll('.controls button'), b => b.disabled)).toEqual([true, true])
   })
 
+  test('edge notes say more rows follow, or how far the server looked without finding any', () => {
+    const notes = (earlier, later) => {
+      processMsgs([{type: 'run_window', groups: {r1: 4, r2: 3}, earlier, later}], store.state)
+      const vm = new (Vue.extend(RunsList))({router, propsData: {query: QUERY, windowed: true}}).$mount()
+      return Array.from(vm.$el.querySelectorAll('td.note'), td => td.textContent.replace(/\s+/g, ' ').trim())
+    }
+    const edge = (hour, stopped) => ({time: `2026-10-14T${hour}:00:00+00:00`, stopped})
+    expect(notes(edge('10', false), edge('12', false))).toEqual(['more later rowsLater', 'more earlier rowsEarlier'])
+    expect(notes(edge('10', true), edge('12', true))).toEqual([
+      'no later rows up to 2026-10-14 12:00:00Look later',
+      'no earlier rows back to 2026-10-14 10:00:00Look earlier',
+    ])
+  })
+
+  test('an empty window says which times it looked between', () => {
+    const note = (earlier, later) => {
+      clearRunState(store.state)
+      processMsgs([{type: 'run_window', groups: {}, earlier, later}], store.state)
+      const vm = new (Vue.extend(RunsList))({router, propsData: {query: QUERY, windowed: true}}).$mount()
+      return vm.$el.querySelector('td.note').textContent.trim()
+    }
+    const [earlier, later] = [{time: '2026-10-14T10:00:00+00:00'}, {time: '2026-10-14T12:00:00+00:00'}]
+    expect(note(earlier, later)).toBe('No runs between 2026-10-14 10:00:00 and 2026-10-14 12:00:00.')
+    expect(note(earlier, null)).toBe('No runs after 2026-10-14 10:00:00.')
+    expect(note(null, later)).toBe('No runs before 2026-10-14 12:00:00.')
+    expect(note(null, null)).toBe('No runs.')
+  })
+
   test('not windowed uses local runs only', () => {
     const g = groups(false)
     expect(g.groups.map(r => r.run_id)).toEqual(['r2', 'r4'])
