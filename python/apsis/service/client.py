@@ -68,7 +68,7 @@ def get_url(host: str | None = None, port: str | None = None) -> str:
     return f"http://{addr.host}:{port or addr.port}"
 
 
-AUTH_ERROR = "not authenticated, get a Kerberos ticket and check APSIS_KRB5CCNAME or KRB5CCNAME"
+AUTH_ERROR = "not authenticated, get a Kerberos ticket and check KRB5CCNAME"
 NO_KERBEROS_ERROR = "not authenticated, install requests-gssapi for Kerberos"
 NO_HTTPS_ERROR = "not authenticated, use an https URL for Kerberos"
 
@@ -86,13 +86,8 @@ def get_auth_error(url: str) -> str:
 
 def get_credentials() -> "gssapi.Credentials":
     """
-    Returns Kerberos initiate credentials from APSIS_KRB5CCNAME if set, else the default cache.
+    Returns Kerberos initiate credentials from the default cache.
     """
-    # KRB5CCNAME can point at a ticket that expires too quickly, so this uses a longer lived one
-    # remove APSIS_KRB5CCNAME and go back to KRB5CCNAME once it points at the longer lived ticket
-    ccache = os.environ.get("APSIS_KRB5CCNAME")
-    if ccache:
-        return gssapi.Credentials(usage="initiate", store={"ccache": ccache})
     return gssapi.Credentials(usage="initiate")
 
 
