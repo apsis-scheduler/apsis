@@ -6,6 +6,9 @@ import store from '@/store.js'
 
 jest.useFakeTimers()
 
+// jsdom has no resize observer
+window.ResizeObserver = class { observe() {} disconnect() {} }
+
 const QUERY = {time: '2026-10-14T11:30:00+00:00', show: 50, grouping: true}
 
 function run(run_id, job_id, state, hour) {
