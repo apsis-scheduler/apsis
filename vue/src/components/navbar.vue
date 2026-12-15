@@ -16,11 +16,10 @@ nav
   router-link.link(to="/runs") Runs
   router-link.link(to="/agents") Agents
 
-  .spacer(style="flex-basis: 100%")
-
-  .item(v-if="user") {{ user }}
-  clock.item 
-  TimeZoneSelect.tz.item
+  .right
+    .item(v-if="user") {{ user }}
+    clock.item
+    TimeZoneSelect.tz.item
 
 </template>
 
@@ -56,12 +55,29 @@ export default {
 <style lang="scss" scoped>
 nav {
   background: #eee;
-  height: 48px;
+  min-height: 48px;
   padding: 4px 40px;
   display: flex;
-  align-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
   column-gap: 16px;
+}
+
+// the logo keeps one size at every window width and stays as tall as one row of the bar
+svg {
+  flex: none;
+  width: 2.5em;
+  margin: -8px 0;
+}
+
+// the user, clock and time zone stay at the right and drop to a second row together in a narrow window
+.right {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  column-gap: 16px;
+  margin-left: auto;
 }
 
 .title {
