@@ -128,16 +128,16 @@ div
         div &nbsp;
 
 
-  div.runlist(:class="{ pane: fillWindow }")
+  div.runlist(ref="box" :class="{ pane: fillWindow }")
     table.runlist(
       ref="table"
-      :style="{ width: tableWidth + 'px', minWidth: stretching ? '100%' : null }"
+      :style="{ width: layout.width + 'px', minWidth: layout.stretching ? '100%' : null }"
     )
       colgroup
         col(
-          v-for="column in columns"
+          v-for="column, i in columns"
           :key="column.name"
-          :style="stretches(column.name) ? null : { width: colWidth(column.name) + 'px' }"
+          :style="layout.cols[i] === null ? null : { width: layout.cols[i] + 'px' }"
         )
 
       thead
@@ -245,11 +245,11 @@ div
 </template>
 
 <script>
-import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy, sortedIndexBy, uniq } from 'lodash'
+import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy, sortedIndexBy, sum, uniq } from 'lodash'
 
 import { argsToArray, arrayToArgs, groupCount, matchKeywords, includesAll, OPERATIONS, toggleArg, toggleLabel } from '@/runs'
 import { formatDuration, formatElapsed, formatTime } from '@/time'
-import { columnWidth, dragWidth, loadWidths, saveWidths, STRETCH_MIN_WIDTH } from '@/columns'
+import { columnWidth, dragWidth, layoutColumns, loadWidths, savedWidth, saveWidths } from '@/columns'
 import DropList from '@/components/DropList'
 import HamburgerMenu from '@/components/HamburgerMenu'
 import HelpButton from '@/components/HelpButton'
@@ -381,6 +381,8 @@ export default {
       time: 'now',
 
       widths: loadWidths(),
+      // width of the box the table sits in, zero until measured
+      boxWidth: 0,
 
       // Initialize with the query prop.
       ...this.query,
@@ -459,13 +461,8 @@ export default {
       ].filter(column => column)
     },
 
-    // least width of the table, which stretched columns can shrink down to
-    tableWidth() {
-      return this.columns.reduce((width, column) => width + this.leastWidth(column.name), 0)
-    },
-
-    stretching() {
-      return this.columns.some(column => this.stretches(column.name))
+    layout() {
+      return layoutColumns(map(this.columns, 'name'), this.widths, this.boxWidth)
     },
 
     // Array of rerun groups, each an array of runs that are reruns of the
@@ -663,6 +660,16 @@ export default {
 
   },
 
+  mounted() {
+    // the box resizes with the window and when a scrollbar comes or goes
+    this.boxObserver = new ResizeObserver(entries => { this.boxWidth = entries[0].contentRect.width })
+    this.boxObserver.observe(this.$refs.box)
+  },
+
+  beforeDestroy() {
+    this.boxObserver.disconnect()
+  },
+
   methods: {
     // says more rows lie past an edge, or how far the server looked there without finding any
     edgeNote(direction) {
@@ -691,34 +698,28 @@ export default {
       return columnWidth(this.widths, column)
     },
 
-    // job and args columns share the room the others leave until they get a saved width
-    stretches(column) {
-      return !this.widths[column] && (column === 'job' || column === 'args' || column.startsWith('arg:'))
-    },
-
-    leastWidth(column) {
-      return this.stretches(column) ? STRETCH_MIN_WIDTH : this.colWidth(column)
-    },
-
     // sizes the dom while dragging so rows don't rerender then saves the width on release
     startResize(column, index, event) {
       const table = this.$refs.table
-      const col = table.querySelector('colgroup').children[index]
+      const cols = table.querySelector('colgroup').children
       const handle = event.currentTarget
       const x = event.clientX
-      // a stretched column starts from the width it is drawn at
-      const start = (this.stretches(column) && handle.parentElement.offsetWidth) || this.colWidth(column)
-      const others = this.tableWidth - this.leastWidth(column)
-      const fills = this.columns.some(c => c.name !== column && this.stretches(c.name))
-      const before = [col.style.width, table.style.minWidth]
+      const names = map(this.columns, 'name')
+      // a column starts from the width it is drawn at
+      const start = Math.round(this.layout.cols[index] || handle.parentElement.offsetWidth || this.colWidth(column))
+      const others = sum(names.map(this.colWidth)) - this.colWidth(column)
+      const draw = layout => {
+        table.style.width = layout.width + 'px'
+        table.style.minWidth = layout.stretching ? '100%' : ''
+        layout.cols.forEach((width, i) => { cols[i].style.width = width === null ? '' : width + 'px' })
+      }
       let width = start
+      // the width to save, which draws the column as wide as it was dragged
+      const saved = () => savedWidth(width, others, this.boxWidth)
       const move = e => {
         width = dragWidth(start, e.clientX - x)
-        col.style.width = width + 'px'
-        table.style.width = others + width + 'px'
-        // no column is left to take the spare room
-        if (!fills)
-          table.style.minWidth = ''
+        // the other columns share the rest of the box
+        draw(layoutColumns(names, {...this.widths, [column]: saved()}, this.boxWidth))
       }
       const up = () => {
         window.removeEventListener('mousemove', move)
@@ -727,11 +728,11 @@ export default {
         handle.classList.remove('active')
         if (width !== start) {
           // keeps widths other tabs saved
-          this.widths = {...loadWidths(), [column]: width}
+          this.widths = {...loadWidths(), [column]: saved()}
           saveWidths(this.widths)
         }
         else
-          [col.style.width, table.style.minWidth] = before
+          draw(this.layout)
       }
       table.classList.add('resizing')
       handle.classList.add('active')
