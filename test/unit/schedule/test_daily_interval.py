@@ -157,6 +157,18 @@ def test_from_json_compat():
     assert sched.interval == 300
 
 
+def test_from_json_calendar_expression():
+    jso = yaml.load(
+        JSON_COMPAT.replace("Mon-Fri", "Mon-Fri & ~(Tue | Wed)"), Loader=yaml.SafeLoader
+    )
+    sched = Schedule.from_jso(jso["schedule"])
+    assert str(sched).startswith("Mon-Fri & ~(Tue | Wed) every ")
+
+    # 2022-12-12 is a monday
+    times = sched(ora.Time("2022-12-12T23:55:00-05:00"))
+    assert [a["date"] for _, a in itertools.islice(times, 2)] == ["2022-12-12", "2022-12-15"]
+
+
 def test_nonexistent():
     tz = ora.TimeZone("America/New_York")
     sched = DailyIntervalSchedule(
