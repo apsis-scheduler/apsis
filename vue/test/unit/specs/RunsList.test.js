@@ -1,9 +1,26 @@
+import { sum } from 'lodash'
 import Vue from 'vue'
 import RunsList from '@/components/RunsList'
 import { columnWidth, loadWidths } from '@/columns'
 import store from '@/store.js'
 
 Vue.component('router-link', { render: h => h('a') })
+
+// jsdom has no resize observer so tests resize the box by hand
+window.ResizeObserver = class {
+  constructor(callback) { this.callback = callback }
+  observe() {}
+  disconnect() { this.callback = null }
+}
+
+function resizeBox(vm, width) {
+  vm.boxObserver.callback([{contentRect: {width}}])
+  return vm.$nextTick()
+}
+
+function colWidths(vm) {
+  return Array.from(vm.$el.querySelectorAll('col'), col => parseFloat(col.style.width))
+}
 
 function mountRunsList(propsData) {
   store.state.runs = new Map([['r1', {
@@ -134,6 +151,57 @@ describe('RunsList.vue', () => {
 
     handle(a, 'job').dispatchEvent(new MouseEvent('dblclick'))
     expect(loadWidths()).toEqual({run: columnWidth({}, 'run') + 30})
+  })
+
+  it('fills a box with room to spare by scaling every column alike', async () => {
+    for (const argColumnStyle of ['combined', 'separate']) {
+      localStorage.clear()
+      const vm = mountRunsList({argColumnStyle})
+      const bases = vm.columns.map(column => columnWidth({}, column.name))
+      await resizeBox(vm, sum(bases) * 2)
+      expect(vm.$refs.table.style.width).toBe(sum(bases) * 2 + 'px')
+      expect(vm.$refs.table.style.minWidth).toBe('')
+      expect(colWidths(vm)).toEqual(bases.map(base => base * 2))
+
+      // job and args shrink again once the box is too narrow for every column
+      await resizeBox(vm, sum(bases) - 1)
+      expect(colWidths(vm).slice(0, 3)).toEqual([NaN, NaN, columnWidth({}, 'run')])
+      expect(vm.$refs.table.style.minWidth).toBe('100%')
+
+      const observer = vm.boxObserver
+      vm.$destroy()
+      expect(observer.callback).toBe(null)
+    }
+  })
+
+  it('keeps a dragged column as wide as the mouse left it while the table fills the box', async () => {
+    localStorage.clear()
+    const vm = mountRunsList({})
+    const box = sum(vm.columns.map(column => columnWidth({}, column.name))) * 2
+    await resizeBox(vm, box)
+    const handle = vm.$el.querySelector('th.col-args .col-resizer')
+    const width = columnWidth({}, 'args') * 2 - 150
+
+    handle.dispatchEvent(new MouseEvent('mousedown', {clientX: 500}))
+    window.dispatchEvent(new MouseEvent('mousemove', {clientX: 350}))
+    const dragged = colWidths(vm)
+    expect(dragged[1]).toBe(width)
+    expect(sum(dragged)).toBeCloseTo(box)
+    expect(vm.$refs.table.style.width).toBe(box + 'px')
+    // the other columns share the rest in proportion
+    expect(dragged[0] / dragged[2]).toBeCloseTo(columnWidth({}, 'job') / columnWidth({}, 'run'))
+
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await vm.$nextTick()
+    expect(colWidths(vm)).toEqual(dragged)
+    const other = mountRunsList({})
+    await resizeBox(other, box)
+    expect(colWidths(other)).toEqual(dragged)
+
+    handle.dispatchEvent(new MouseEvent('dblclick'))
+    await vm.$nextTick()
+    expect(colWidths(vm)[1]).toBe(columnWidth({}, 'args') * 2)
+    localStorage.clear()
   })
 
   it('scrolls the table in a pane only when asked', () => {
