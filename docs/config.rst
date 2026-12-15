@@ -410,6 +410,12 @@ Optional configuration:
 - ``retain_ebs``: If ``true``, EBS volumes are retained after task termination
   instead of being deleted. Default is ``false``.
 
+- ``availability_zones``: The availability zones in which the cluster has
+  container instances, e.g. ``[us-east-1a, us-east-1b, us-east-1c]``. If set,
+  Apsis fails a run immediately if its program requests an
+  ``availability_zones`` entry outside this list. If not set, requested zones
+  are only checked to be well-formed zone names.
+
 AWS Prerequisites
 ^^^^^^^^^^^^^^^^^
 

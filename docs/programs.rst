@@ -293,6 +293,44 @@ This is useful when you have multiple task definitions with different container
 images (e.g., production vs. QA environments).
 
 
+Availability Zones
+^^^^^^^^^^^^^^^^^^
+
+By default, ECS places the task on any container instance in the cluster. To
+restrict placement to specific availability zones, list them in
+``availability_zones``:
+
+.. code:: yaml
+
+    program:
+        type: procstar-ecs
+        command: "python listener.py --copy a"
+        availability_zones: [us-east-1a, us-east-1c]
+
+Apsis passes a ``memberOf`` placement constraint on the built-in
+``ecs.availability-zone`` container instance attribute to ECS. The task is
+placed only on instances in one of the listed zones, and waits for capacity if
+none is available there.
+
+Zone names must be literal: lowercase letters, digits and hyphens only, such
+as ``us-east-1a`` or ``us-west-2-lax-1a``. A static name that is not of this
+form is rejected when the job is loaded; a templated one, when the program is
+bound. Either way, this happens before any task is launched.
+
+Items may be templates, and a single comma-separated string is also accepted,
+so the zones can come from run arguments:
+
+.. code:: yaml
+
+    program:
+        type: procstar-ecs
+        command: "python listener.py --copy {{ copy }}"
+        availability_zones: "{{ zones }}"
+
+If ``availability_zones`` is set in the Apsis ECS configuration, Apsis rejects a
+run that requests a zone outside that list before launching the task.
+
+
 Timeouts and Stop
 ^^^^^^^^^^^^^^^^^
 
