@@ -106,6 +106,19 @@ calendar docs
 <https://ora.readthedocs.io/en/latest/calendars.html#finding-calendars>`_ for
 details.
 
+You can also combine calendars with `&` for dates in both, `|` for dates in
+either and `~` for dates not in a calendar, with parentheses for grouping.
+Combining calendars with different date ranges gives a calendar covering only
+the range they share.  This runs on weekdays other than Wednesday.
+
+.. code:: yaml
+
+    schedule:
+        type: daily
+        daytime: 10:30:00
+        tz: Europe/Berlin
+        calendar: Mon-Fri & ~Wed
+
 The daily schedule will automatically provide args for params `date`, `time`,
 `daytime`, `calendar`, and `tz`, though you can override these explicitly.
 
