@@ -633,6 +633,14 @@ class RunStore:
         """
         in_memory = itertools.chain(self.__expected_runs.values(), self.__active_runs.values())
 
+        # Check IDs first so we don't match arguments on unrelated runs.
+        if run_ids is not None:
+            run_ids = set(iterize(run_ids))
+            in_memory = (r for r in in_memory if r.run_id in run_ids)
+
+        if job_id is not None:
+            in_memory = (r for r in in_memory if r.inst.job_id == job_id)
+
         if state is not None:
             state = set(to_state(s) for s in iterize(state))
             in_memory = (r for r in in_memory if r.state in state)
@@ -662,13 +670,6 @@ class RunStore:
             in_memory = (
                 r for r in in_memory if all(r.inst.args.get(k) == v for k, v in with_args.items())
             )
-
-        if run_ids is not None:
-            run_ids = set(iterize(run_ids))
-            in_memory = (r for r in in_memory if r.run_id in run_ids)
-
-        if job_id is not None:
-            in_memory = (r for r in in_memory if r.inst.job_id == job_id)
 
         # compute effective min_timestamp for DB query
         lookback_ts = self.__min_timestamp() if limit_lookback else None
