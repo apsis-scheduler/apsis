@@ -89,7 +89,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
 </template>
 
 <script>
-import { isEmpty, mapValues, pickBy } from 'lodash'
+import { isEmpty, mapValues, pickBy, trimEnd } from 'lodash'
 
 import * as api from '@/api'
 import CloseIcon from '@/components/icons/CloseIcon'
@@ -228,7 +228,9 @@ export default {
     changes() {
       if (!this.rerunRoot)
         return {}
-      return pickBy(this.edits, (value, key) => value !== this.offered[key].current)
+      // newlines at the end show no line, so they don't count
+      return pickBy(this.edits, (value, key) =>
+        trimEnd(value, '\n') !== trimEnd(this.offered[key].current, '\n'))
     },
 
     summary() {
@@ -519,6 +521,10 @@ fieldset {
     min-height: 28px;
     font-family: $base-code-font-family;
     font-size: 90%;
+  }
+
+  input:disabled {
+    color: $global-light-color;
   }
 
   textarea {

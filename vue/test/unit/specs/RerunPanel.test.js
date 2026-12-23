@@ -583,6 +583,13 @@ describe('rerun panel changes to this run', () => {
       .toEqual(['downstream', 'include', 'rerun_root'])
   })
 
+  test('newlines at the end of the command are not a change', async () => {
+    await openChanges({command: {current: COMMAND.current + '\n'}})
+    await type(commandBox(), COMMAND.current + '\n\n')
+    expect(find('.changes')).toBe(null)
+    expect((await send()).options).toEqual({method: 'POST'})
+  })
+
   test('changes are sent alone on a plain rerun, which shows the new run', async () => {
     await openChanges({env: ENV, command: COMMAND})
     const command = 'load  --date "2026-12-06" \n --force  '
