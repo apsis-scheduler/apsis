@@ -191,3 +191,20 @@ export function getReasons(instances, choice, blocked) {
   }
   return reasons
 }
+
+/**
+ * Returns the line under each row whose instances all have the same one, by row key.
+ *
+ * @param {{key: string, members: Object[]}[]} rows - from `getTreeRows`
+ * @param {Object<string, string>} reasons - from `getReasons`
+ * @returns {Object<string, string>}
+ */
+export function getRowReasons(rows, reasons) {
+  const shared = {}
+  for (const {key, members} of rows) {
+    const [reason, ...others] = uniq(members.map(member => reasons[instanceKey(member)]))
+    if (reason && others.length === 0)
+      shared[key] = reason
+  }
+  return shared
+}

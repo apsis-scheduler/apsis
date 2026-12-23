@@ -3,7 +3,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
   div.header
     div.row-centered
       h2#rerun-panel-title Rerun {{ run.run_id }}
-      button.close(aria-label="Close" @click="close")
+      button.close(aria-label="Close" :disabled="sending" @click="close")
         CloseIcon
     div.run.row-centered
       JobWithArgs(:job-id="run.job_id" :args="run.args")
@@ -24,7 +24,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
         label.check
           input(type="checkbox" v-model="downstream")
           | Rerun downstream
-        span.muted {{ tree.counts['not-succeeded'] }} failed or errored downstream
+        span.muted {{ failedCount }} failed or errored downstream
 
       template(v-if="downstream")
         fieldset(aria-label="Downstream runs to rerun")
@@ -56,13 +56,14 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                 div(v-else)
                   Job(:job-id="row.job_id")
                   span.times x{{ row.members.length }}
+                  div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
               State.state(v-if="row.state" :state="row.state" name)
 
   div.footer
     div.error-message(v-if="error" role="alert") {{ error }}
     div.actions.row-centered
       span.summary {{ summary }}
-      button.cancel(@click="close") Cancel
+      button.cancel(:disabled="sending" @click="close") Cancel
       button.submit(:disabled="total === 0 || sending" @click="send") Rerun {{ total }}
 
 </template>
@@ -75,8 +76,8 @@ import JobWithArgs from '@/components/JobWithArgs'
 import RunTree from '@/components/RunTree'
 import State from '@/components/State'
 import {
-  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getExclude, getReasons, getTicked,
-  getTreeRows, instanceName,
+  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getExclude, getReasons, getRowReasons,
+  getTicked, getTreeRows, instanceName,
 } from '@/downstream'
 import { showNewRun } from '@/page'
 
@@ -174,7 +175,11 @@ export default {
     },
 
     reasons() {
-      return getReasons(this.instances, this.choice, this.blocked)
+      return getRowReasons(this.rows, getReasons(this.instances, this.choice, this.blocked))
+    },
+
+    failedCount() {
+      return this.instances.filter(i => i.state === 'failure' || i.state === 'error').length
     },
 
     downstreamCount() {
@@ -239,7 +244,9 @@ export default {
      * @returns {void}
      */
     onKeydown(event) {
-      if (event.key === 'Escape')
+      // the tree's filter box clears itself on escape
+      const filter = this.$el.querySelector('.tree .controls input')
+      if (event.key === 'Escape' && event.target !== filter && !this.sending)
         this.close()
     },
 
@@ -258,6 +265,9 @@ export default {
     },
 
     async send() {
+      // a second click can land before the button is disabled
+      if (this.sending)
+        return
       const options = {method: 'POST'}
       // with nothing downstream this is a plain rerun, which has no body
       if (this.downstreamCount > 0) {

@@ -191,7 +191,8 @@ describe('rerun panel', () => {
   test('rerun downstream shows the choices, the counts and the tree', async () => {
     await open(tree())
     expect(downstreamBox().checked).toBe(false)
-    expect(parts(find('.downstream'))).toBe('Rerun downstream 5 failed or errored downstream')
+    // every failed or errored instance, including those no choice reruns
+    expect(parts(find('.downstream'))).toBe('Rerun downstream 8 failed or errored downstream')
     expect(find('fieldset')).toBe(null)
     expect(all('li')).toEqual([])
 
@@ -224,7 +225,7 @@ describe('rerun panel', () => {
     const needs = 'needs options/inputs(date=2026-12-05), which isn\'t being rerun'
     expect(rows().slice(0, 4)).toEqual([
       '0 [ ] options/inputs(date=2026-12-05)',
-      '1 [ ]! options/raw x2',
+      '1 [ ]! options/raw x2 ' + needs,
       '0 [x] symbols/check(date=2026-12-05)',
       '1 [ ]! report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05) ' + needs,
     ])
@@ -263,6 +264,19 @@ describe('rerun panel', () => {
       '2 [ ] options/raw(strategy=y)',
     ])
     expect(footer()).toEqual(['this run + 3 downstream', 'Rerun 4'])
+  })
+
+  test('a group that can not be ticked shows the reason its instances share', async () => {
+    const never = strategy => instance(
+      'options/raw', 'error', [ROOT], out('never'), out('never'), {strategy})
+    const left = (strategy, reason) => instance(
+      'symbols/check', 'error', [ROOT], out(reason), out(reason), {strategy})
+    await openDownstream(
+      {instances: [never('x'), never('y'), left('x', 'never'), left('y', 'cycle')]})
+    expect(rows()).toEqual([
+      '0 [ ]! options/raw x2 rerun: never',
+      '0 [ ]! symbols/check x2',
+    ])
   })
 
   test('switching the choice sets the ticks back to what the server says', async () => {
@@ -344,7 +358,11 @@ describe('rerun panel', () => {
     expect(text(find('.rerun-panel .error-message'))).toBe(message)
     expect(find('.downstream')).toBe(null)
     await click(submit())
-    expect(take('/r1/rerun').options).toEqual({method: 'POST'})
+    const sent = take('/r1/rerun')
+    expect(sent.options).toEqual({method: 'POST'})
+    // the panel can be closed once the reply is in
+    sent.resolve(failed('nope'))
+    await flush()
 
     await click(button('Cancel'))
     await open()
@@ -407,12 +425,49 @@ describe('rerun panel', () => {
     expect(left.options.signal.aborted).toBe(true)
   })
 
-  test('a reply that arrives after the panel closed does not move the page', async () => {
+  test('the panel cannot be closed or sent again while a rerun is being sent', async () => {
+    await open()
+    // the second click lands before the button is disabled
+    submit().click()
+    submit().click()
+    await flush()
+    expect(fetches.filter(f => f.url.endsWith('/r1/rerun')).length).toBe(1)
+    expect([button('Cancel').disabled, find('.close').disabled]).toEqual([true, true])
+    await press('Escape')
+    expect(panel()).not.toBe(null)
+
+    await respond('/r1/rerun', ok({show_run_id: 'r2'}))
+    expect(router.currentRoute.path).toBe('/runs/r2')
+    expect(panel()).toBe(null)
+  })
+
+  test('a reply that arrives after the run page changed does not move the page', async () => {
     await open()
     await click(submit())
-    await press('Escape')
-    await respond('/r1/rerun', ok({show_run_id: 'r2'}))
-    expect(router.currentRoute.path).toBe('/runs/r1')
+    await router.push('/runs/r2')
+    await flush()
+    await respond('/r1/rerun', ok({show_run_id: 'r3'}))
+    expect(router.currentRoute.path).toBe('/runs/r2')
+  })
+
+  test('escape in the filter box clears it and keeps the panel open', async () => {
+    await openDownstream()
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    const filter = find('.tree .controls input')
+    filter.value = 'symbols'
+    filter.dispatchEvent(new Event('input'))
+    filter.dispatchEvent(new Event('change'))
+    await flush()
+    for (const type of ['keydown', 'keyup'])
+      filter.dispatchEvent(new KeyboardEvent(type, {key: 'Escape', keyCode: 27, bubbles: true}))
+    await flush()
+    expect(filter.value).toBe('')
+    expect(box('Rerun symbols/check(date=2026-12-05)').checked).toBe(false)
+
+    box('Rerun options/inputs(date=2026-12-05)')
+      .dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))
+    await flush()
+    expect(panel()).toBe(null)
   })
 
   test('a truncated tree says how much is shown, and a never job warns', async () => {

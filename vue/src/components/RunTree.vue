@@ -67,7 +67,7 @@ export default {
     },
 
     // top level nodes, each with the nodes under it, the number of rows under
-    // it, and whether it or any of those passes the filter
+    // it not counting folded ones, and whether it or any of those passes the filter
     nodes() {
       const keys = new Set(this.rows.map(row => row.key))
       const children = groupBy(this.rows, row => keys.has(row.parent) ? row.parent : '')
@@ -80,7 +80,7 @@ export default {
         return {
           row,
           children: nodes,
-          below: sumBy(nodes, node => node.below + 1),
+          below: sumBy(nodes, node => node.below + (node.row.folded ? 0 : 1)),
           match: matchKeywords(words, row.job_id.toLowerCase()) || some(nodes, 'match'),
         }
       }

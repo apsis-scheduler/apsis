@@ -112,6 +112,12 @@ describe('RunTree', () => {
     expect(keys(vm)).toEqual(['a', 'b', 'c'])
   })
 
+  test('a folded row is not counted below the rows above it', async () => {
+    const vm = mount([row('a'), {...row('g', 'a'), folded: true}, row('b', 'g'), row('c', 'g')])
+    await click(vm, 'Collapse test/a')
+    expect(shown(vm)).toEqual([['a', 0, '2 below']])
+  })
+
   test('the job name filter shows matching rows with the rows above them', async () => {
     const vm = mount(ROWS)
     await click(vm, 'Collapse prices/load')
