@@ -15,6 +15,8 @@ div
         | {{ batch.counts[state] }}&nbsp;
         State(:state="state" name)
       button.cancel(v-if="cancellable" :disabled="cancelling" @click="confirming = true") Cancel
+      button.rerun-failed(v-if="canRerunFailed" aria-haspopup="dialog" @click="openRerunPanel")
+        | Rerun failed
 
     div.skipped(v-if="skipped !== null") Skipped {{ skipped }} {{ skipped === 1 ? 'run' : 'runs' }}.
 
@@ -38,6 +40,14 @@ div
       :cancel="closeModal"
     )
 
+  RerunPanel(
+    v-if="rerunRun"
+    :run="rerunRun"
+    rerun-failed
+    @sent="showBatch"
+    @close="rerunRun = null"
+  )
+
 </template>
 
 <script>
@@ -47,6 +57,7 @@ import * as api from '@/api'
 import ConfirmationModal from '@/components/ConfirmationModal'
 import Frame from '@/components/Frame'
 import JobWithArgs from '@/components/JobWithArgs'
+import RerunPanel from '@/components/RerunPanel'
 import Run from '@/components/Run'
 import RunTree from '@/components/RunTree'
 import State from '@/components/State'
@@ -70,6 +81,7 @@ export default {
     ConfirmationModal,
     Frame,
     JobWithArgs,
+    RerunPanel,
     Run,
     RunTree,
     State,
@@ -86,6 +98,8 @@ export default {
       cancelling: false,
       // number of runs the last cancel skipped
       skipped: null,
+      // the run the rerun panel is open on
+      rerunRun: null,
     }
   },
 
@@ -99,6 +113,11 @@ export default {
 
     cancellable() {
       return this.batch.runs.some(run => run.state === 'scheduled' || run.state === 'waiting')
+    },
+
+    // true once every run has finished and some didn't succeed
+    canRerunFailed() {
+      return !this.unfinished && this.batch.runs.some(run => run.state !== 'success')
     },
 
     // tree rows, each under the first run in the batch that its run is pinned to
@@ -127,11 +146,12 @@ export default {
     initBatch() {
       this.stopReading()
       // state of reading this batch, replaced when the page moves to another
-      this.poll = {timer: null, reading: false, again: false}
+      this.poll = {timer: null, reading: false, again: false, readingRun: false}
       this.batch = null
       this.confirming = false
       this.cancelling = false
       this.skipped = null
+      this.rerunRun = null
       setTitle(this.batch_id, 'rerun batch')
       this.readBatch()
     },
@@ -206,6 +226,45 @@ export default {
             this.cancelling = false
         })
     },
+
+    /**
+     * Reads the run the batch was started from and opens the rerun panel on it.
+     *
+     * @returns {void}
+     */
+    openRerunPanel() {
+      const poll = this.poll
+      if (poll.readingRun || this.rerunRun)
+        return
+      const run_id = this.batch.run_id
+      const url = api.getRunUrl(run_id)
+      poll.readingRun = true
+      fetch(url)
+        .then(async (response) => {
+          const reply = response.ok ? await response.json() : await response.text()
+          if (poll !== this.poll)
+            return
+          if (response.ok)
+            this.rerunRun = Object.freeze(reply.runs[run_id])
+          else
+            store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + reply)
+        })
+        .catch(err => {
+          if (poll === this.poll)
+            store.state.errors.push('fetch ' + url + ' ' + err)
+        })
+        .then(() => { poll.readingRun = false })
+    },
+
+    /**
+     * Goes to the page of a rerun batch.
+     *
+     * @param {{id: string}} batch
+     * @returns {void}
+     */
+    showBatch({ id }) {
+      this.$router.push({ name: 'rerun-batch', params: { batch_id: id } })
+    },
   },
 
   created() {
@@ -243,7 +302,7 @@ export default {
 }
 
 // looks like the run page's operation buttons
-.cancel {
+.cancel, .rerun-failed {
   padding: 6px 8px;
   border-color: #aaa;
   font-size: 85%;

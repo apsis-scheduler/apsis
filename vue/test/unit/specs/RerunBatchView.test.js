@@ -64,6 +64,38 @@ function batch(runs, fields) {
 const WAITING = [run('r101', 'prices/load', 'running'), run('r102', 'options/build', 'waiting', ['r101'])]
 const FINISHED = [run('r101', 'prices/load', 'success'), run('r102', 'options/build', 'skipped', ['r101'])]
 
+const ROOT = {job_id: 'prices/fetch', args: {date: '2026-12-05'}}
+const START_URL = 'http://localhost/api/v1/runs/r100'
+
+// the reply to the read of the run the batch was started from
+function startRun(state) {
+  const run = {run_id: 'r100', ...ROOT, state, times: {}}
+  return ok({runs: {r100: run}})
+}
+
+// a downstream tree with one failed instance under the start run
+function downstream(rootState) {
+  const choice = {included: true, reason: null, parent: null}
+  return ok({
+    root: {...ROOT, state: rootState, rerun: 'not-succeeded'},
+    instances: [{
+      job_id: 'prices/load',
+      args: ROOT.args,
+      state: 'failure',
+      parents: [ROOT],
+      choices: {'not-succeeded': choice, always: choice},
+    }],
+    truncated: false,
+    counts: {'not-succeeded': 1, always: 1},
+  })
+}
+
+async function openPanel(rootState) {
+  await click('.rerun-failed', 'Rerun failed')
+  await respond(startRun(rootState))
+  await respond(downstream(rootState))
+}
+
 const text = el => el.textContent.replace(/\s+/g, ' ').trim()
 const find = selector => vm.$el.querySelector(selector)
 const all = selector => Array.from(vm.$el.querySelectorAll(selector))
@@ -316,6 +348,136 @@ describe('rerun batch page', () => {
     expect(urls()).toEqual([batchUrl('b42')])
     await respond(batch(WAITING, {id: 'b42'}))
     expect(find('.skipped')).toBe(null)
+    expect(urls()).toEqual([])
+  })
+
+  test('offers rerun failed only once every run has finished and not all succeeded', async () => {
+    await respond(batch([run('r101', 'prices/load', 'failure'), run('r102', 'options/build', 'running')]))
+    expect(find('.rerun-failed')).toBe(null)
+    await advance(3000)
+    await respond(batch(FINISHED))
+    expect(find('.rerun-failed')).not.toBe(null)
+
+    await go('/batches/b42')
+    await respond(batch([run('r101', 'prices/load', 'success')], {id: 'b42'}))
+    expect(find('.rerun-failed')).toBe(null)
+  })
+
+  for (const [how, state, rerunRoot, submit] of [
+    ['succeeded', 'success', false, 'Rerun 1'],
+    ['failed', 'failure', true, 'Rerun 2'],
+  ])
+    test(`rerun failed opens the panel on a start run that ${how}`, async () => {
+      await respond(batch(FINISHED))
+      await click('.rerun-failed', 'Rerun failed')
+      expect(urls()).toEqual([START_URL])
+      await respond(startRun(state))
+      expect(urls()).toEqual([START_URL + '/downstream'])
+      await respond(downstream(state))
+
+      expect(text(find('#rerun-panel-title'))).toBe('Rerun r100')
+      expect(find('.downstream input').checked).toBe(true)
+      expect(find('input[value="not-succeeded"]').checked).toBe(true)
+      expect(find('input.root').checked).toBe(rerunRoot)
+      expect(text(find('.submit'))).toBe(submit)
+
+      // the user's own tick stays
+      find('input.root').click()
+      await flush()
+      expect(find('input.root').checked).toBe(!rerunRoot)
+
+      // the panel doesn't start the batch reads again
+      await advance(10000)
+      expect(urls()).toEqual([])
+    })
+
+  test('without the tree the start run is left for the user to tick', async () => {
+    await respond(batch(FINISHED))
+    await click('.rerun-failed', 'Rerun failed')
+    await respond(startRun('failure'))
+    const state = () => [find('input.root').checked, find('.submit').disabled]
+    expect(state()).toEqual([false, true])
+    await respond(failed(500))
+    expect(state()).toEqual([false, true])
+
+    find('input.root').click()
+    await flush()
+    expect(state()).toEqual([true, false])
+  })
+
+  test('escape in the filter box of the page leaves the panel open', async () => {
+    // keys only reach the panel from a page in the document
+    document.body.appendChild(vm.$el)
+    await respond(batch(FINISHED))
+    await openPanel('success')
+    find('.tree .controls input')
+      .dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))
+    await flush()
+    expect(find('.rerun-panel')).not.toBe(null)
+    document.body.innerHTML = ''
+  })
+
+  test('a second click on rerun failed does not read the run again', async () => {
+    await respond(batch(FINISHED))
+    find('.rerun-failed').click()
+    find('.rerun-failed').click()
+    await flush()
+    expect(urls()).toEqual([START_URL])
+
+    await respond(startRun('success'))
+    await respond(downstream('success'))
+    await click('.rerun-failed', 'Rerun failed')
+    expect(urls()).toEqual([])
+
+    await click('.rerun-panel button', 'Cancel')
+    expect(find('.rerun-panel')).toBe(null)
+    await click('.rerun-failed', 'Rerun failed')
+    expect(urls()).toEqual([START_URL])
+  })
+
+  test('a failed run read shows an error and can be tried again', async () => {
+    await respond(batch(FINISHED))
+    await click('.rerun-failed', 'Rerun failed')
+    await respond(failed(500))
+    await click('.rerun-failed', 'Rerun failed')
+    fetches.shift().reject(new Error('offline'))
+    await flush()
+
+    expect(errors()).toEqual([`fetch ${START_URL} 500 boom`, `fetch ${START_URL} Error: offline`])
+    expect(find('.rerun-panel')).toBe(null)
+    await click('.rerun-failed', 'Rerun failed')
+    expect(urls()).toEqual([START_URL])
+  })
+
+  test('sending from the panel goes to the page of the new batch', async () => {
+    await respond(batch(FINISHED))
+    await openPanel('success')
+    find('.submit').click()
+    await flush()
+    await respond(ok({show_run_id: 'r201', rerun_batch: {id: 'b42', run_ids: ['r201'], changed: []}}))
+
+    expect(router.currentRoute.path).toBe('/batches/b42')
+    expect(find('.rerun-panel')).toBe(null)
+    expect(urls()).toEqual([batchUrl('b42')])
+    await respond(batch(WAITING, {id: 'b42'}))
+    expect(text(find('.title'))).toBe('Rerun batch b42')
+    expect(states()).toEqual(['running', 'waiting'])
+  })
+
+  test('moving to another batch drops the panel and a run read in flight', async () => {
+    await respond(batch(FINISHED))
+    await openPanel('success')
+    await go('/batches/b42')
+    expect(find('.rerun-panel')).toBe(null)
+
+    await respond(batch(FINISHED, {id: 'b42'}))
+    await click('.rerun-failed', 'Rerun failed')
+    const read = fetches.shift()
+    await go('/batches/b43')
+    await respond(batch(FINISHED, {id: 'b43'}))
+    read.resolve(startRun('success'))
+    await flush()
+    expect(find('.rerun-panel')).toBe(null)
     expect(urls()).toEqual([])
   })
 

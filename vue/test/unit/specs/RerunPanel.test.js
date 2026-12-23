@@ -51,7 +51,7 @@ const radio = value => find(`input[type="radio"][value="${value}"]`)
 const box = label => find(`input[aria-label="${label}"]`)
 
 async function press(key) {
-  window.dispatchEvent(new KeyboardEvent('keydown', {key}))
+  document.body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}))
   await flush()
 }
 
@@ -109,6 +109,8 @@ const batch = (count, changed = []) => ok({
 })
 
 async function open(response) {
+  // a click in jsdom doesn't move focus
+  find('button.rerun').focus()
   await click(find('button.rerun'))
   if (response)
     await respond('/downstream', response)
@@ -186,6 +188,11 @@ describe('rerun panel', () => {
     expect(panel()).toBe(null)
     expect(router.currentRoute.path).toBe('/runs/r2')
     expect(find('.notice')).toBe(null)
+  })
+
+  test('from the run page this run stays ticked when it succeeded', async () => {
+    await open(tree({root: {...ROOT, state: 'success', rerun: 'not-succeeded'}}))
+    expect(rootBox().checked).toBe(true)
   })
 
   test('rerun downstream shows the choices, the counts and the tree', async () => {

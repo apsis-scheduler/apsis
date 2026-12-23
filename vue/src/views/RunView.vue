@@ -13,7 +13,6 @@ div
       template(v-for="operation in OPERATIONS[run.state]")
         button.rerun(
           v-if="operation === 'rerun'"
-          ref="rerun"
           :key="operation"
           aria-haspopup="dialog"
           @click="rerunOpen = true"
@@ -149,7 +148,7 @@ div
     v-if="rerunOpen && run"
     :run="run"
     @sent="rerunBatch = $event"
-    @close="closeRerunPanel"
+    @close="rerunOpen = false"
   )
 
 </template>
@@ -383,15 +382,6 @@ export default {
 
       this.fetchRun()
       this.getRunUpdates()
-    },
-
-    closeRerunPanel() {
-      this.rerunOpen = false
-      this.$nextTick(() => {
-        const [button] = this.$refs.rerun || []
-        if (button)
-          button.focus()
-      })
     },
 
     scrollTo(where) {

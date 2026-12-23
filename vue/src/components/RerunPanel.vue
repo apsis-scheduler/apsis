@@ -109,6 +109,8 @@ export default {
   props: {
     // the run to rerun
     run: {type: Object, required: true},
+    // opens ready to rerun what didn't succeed
+    rerunFailed: Boolean,
   },
 
   components: {
@@ -138,8 +140,8 @@ export default {
       CHOICES,
       // null until read, undefined if the read failed
       tree: null,
-      rerunRoot: true,
-      downstream: false,
+      rerunRoot: !this.rerunFailed,
+      downstream: this.rerunFailed,
       choice: CHOICES[0].value,
       // keys of the instances the user unticked
       unticked: [],
@@ -242,6 +244,7 @@ export default {
 
     close() {
       this.$emit('close')
+      this.opener.focus()
     },
 
     /**
@@ -251,9 +254,9 @@ export default {
      * @returns {void}
      */
     onKeydown(event) {
-      // the tree's filter box clears itself on escape
-      const filter = this.$el.querySelector('.tree .controls input')
-      if (event.key === 'Escape' && event.target !== filter && !this.sending)
+      // a tree's filter box clears itself on escape
+      const filter = event.target.matches('.tree .controls input')
+      if (event.key === 'Escape' && !filter && !this.sending)
         this.close()
     },
 
@@ -262,8 +265,11 @@ export default {
       fetch(url, {signal: this.abort.signal})
         .then(async (response) => {
           const tree = response.ok ? Object.freeze(await response.json()) : undefined
-          if (!this.closed)
-            this.tree = tree
+          if (this.closed)
+            return
+          this.tree = tree
+          if (this.rerunFailed && tree && tree.root.state !== 'success')
+            this.rerunRoot = true
         })
         .catch(() => {
           if (!this.closed)
@@ -322,6 +328,8 @@ export default {
 
   created() {
     this.closed = false
+    // what gets focus back on close
+    this.opener = document.activeElement
     this.abort = new AbortController()
     this.readTree()
   },
