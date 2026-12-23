@@ -4,6 +4,7 @@ Tests the downstream tree of a run and which of it a rerun includes.
 
 import asyncio
 from collections import Counter
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ import pytest
 
 import apsis.downstream
 from apsis.cond.dependency import Dependency
-from apsis.downstream import CHOICES, LeftOut, Node, get_left_out, get_tree
+from apsis.downstream import CHOICES, LeftOut, Node, get_left_out, get_lookups, get_tree
 from apsis.jobs import InMemoryJobs, Job, Jobs
 from apsis.runs import Instance, Run, RunStore
 from apsis.sqlite import SqliteDB
@@ -125,22 +126,85 @@ def test_state_reason_of_a_success_followed_by_a_failure():
 # -------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "conds, expected",
+    [
+        # passed straight through, except params the job doesn't have
+        ([Dependency("up")], [{"date": "d1", "color": "red"}]),
+        # set by a template
+        ([Dependency("up", {"date": "{{ date }}"})], [{"color": "red"}]),
+        # a constant that matches, or one that can never bind to the parent
+        ([Dependency("up", {"color": "red"})], [{"date": "d1"}]),
+        ([Dependency("up", {"color": "blue"})], []),
+        # one lookup per condition
+        (
+            [Dependency("up", {"date": "{{ date }}"}), Dependency("up", {"color": "red"})],
+            [{"color": "red"}, {"date": "d1"}],
+        ),
+        # conditions that don't count
+        ([Dependency("other"), Dependency("{{ date }}", enabled=False)], []),
+        # no arg passed through
+        ([Dependency("up", {"date": "{{ date }}", "color": "red"})], None),
+        # a templated job id may be the parent job
+        ([Dependency("{{ color }}", {"date": "{{ date }}"})], [{"color": "red"}]),
+        ([Dependency("up"), Dependency("{{ x }}", {"date": "{{ date }}", "color": "red"})], None),
+        # a constant that can't be parsed
+        ([Dependency("up", {"color": "{# x"})], None),
+    ],
+)
+def test_lookups(conds: list[Dependency], expected: list[dict[str, str]] | None) -> None:
+    job = Job("down", ["date", "color", "old"], conds=conds)
+    # the parent job no longer has the param old
+    parent = _inst("up", date="d1", color="red", size="big", old="x")
+
+    assert get_lookups(job, parent, {"date", "color", "size"}) == expected
+
+
+def test_lookups_when_the_parent_job_is_gone() -> None:
+    job = Job("down", ["date"], conds=[Dependency("up")])
+
+    assert get_lookups(job, _inst("up", date="d1"), None) is None
+
+
+# -------------------------------------------------------------------------------
+
+
 class Store:
     """
     A run store and the jobs that have runs in it.
     """
 
-    def __init__(self, path: Path, deps: dict[str, str], *, lookback: float | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        deps: Mapping[str, str | tuple[str, ...]],
+        *,
+        lookback: float | None = None,
+        computed: tuple[str, ...] = (),
+        params: Mapping[str, list[str]] = {},
+    ) -> None:
         """
         :param deps:
-          Job ID to the ID of the job it depends on.
+          Job ID to the IDs of the jobs it depends on.
+        :param computed:
+          IDs of jobs that dependencies on compute the date.
+        :param params:
+          Job ID to its params, if not just the date.
         """
         SqliteDB.create(path)
-        db = SqliteDB.open(path)
-        self.run_store = RunStore(db, lookback=lookback)
-        jobs = [Job(j, ["date"], conds=[Dependency(d)]) for j, d in deps.items()]
-        self.jobs = Jobs(InMemoryJobs(jobs), db.job_db)
-        self.deps = deps
+        self.db = SqliteDB.open(path)
+        self.run_store = RunStore(self.db, lookback=lookback)
+        self.deps = {j: (d,) if isinstance(d, str) else d for j, d in deps.items()}
+        template = {"date": "{{ get_calendar('all').before(date) }}"}
+        jobs = [
+            Job(
+                j,
+                params.get(j, ["date"]),
+                conds=[Dependency(d, template if d in computed else {}) for d in ds],
+            )
+            for j, ds in self.deps.items()
+        ]
+        self.jobs = Jobs(InMemoryJobs(jobs), self.db.job_db)
         self.time = now()
 
     def add(
@@ -152,13 +216,16 @@ class Store:
         after: float | None = 0,
         dep_date: str | None = None,
         touched: float | None = None,
+        expected: bool = False,
+        color: str | None = None,
     ) -> Run:
         """Adds a run scheduled `after` seconds after `self.time`, or with no schedule time."""
         args = {} if date is None else {"date": date}
-        run = Run(Instance(job_id, args))
+        args |= {} if color is None else {"color": color}
+        run = Run(Instance(job_id, args), expected=expected)
         if job_id in self.deps:
             dep_args = args if dep_date is None else {"date": dep_date}
-            run.conds = [Dependency(self.deps[job_id], dep_args)]
+            run.conds = [Dependency(d, dep_args) for d in self.deps[job_id]]
         if after is not None:
             run.times["schedule"] = self.time + after
         self.run_store.add(run)
@@ -175,7 +242,8 @@ class Store:
 @pytest.mark.asyncio
 async def test_tree_runs_in_schedule_window(tmp_path: Path) -> None:
     # the root's job is gone but the jobs that depend on it aren't
-    store = Store(tmp_path / "apsis.db", {"child": "root", "grandchild": "child"})
+    deps = {"child": "root", "grandchild": "child"}
+    store = Store(tmp_path / "apsis.db", deps, computed=("child",))
     store.time = Time("2026-06-01T12:00:00Z")
     root = store.add("root")
     store.add("child")
@@ -292,8 +360,8 @@ async def test_tree_root_holds_a_run_the_read_stops_before(
     monkeypatch.setattr(apsis.downstream, "PAGE_RUNS", 1)
     store = Store(tmp_path / "apsis.db", {})
     # scheduled far ahead, so the newer run ends the read before reaching it
-    ahead = store.add("root", state="scheduled", after=30 * 86400)
-    store.add("root")
+    ahead = store.add("root", None, state="scheduled", after=30 * 86400)
+    store.add("root", None)
 
     (root,) = (await store.tree(ahead)).nodes
 
@@ -312,12 +380,28 @@ async def test_tree_of_a_root_with_no_schedule_time(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_tree_yields_to_the_event_loop(tmp_path: Path) -> None:
+async def test_tree_yields_to_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(apsis.downstream, "PAGE_RUNS", 1)
     n_jobs = 20
-    store = Store(tmp_path / "apsis.db", {f"job{i}": f"job{i - 1}" for i in range(1, n_jobs)})
-    runs = [store.add(f"job{i}") for i in range(n_jobs)]
+    deps = {"job0": ()} | {f"job{i}": f"job{i - 1}" for i in range(1, n_jobs)}
+    store = Store(tmp_path / "apsis.db", deps)
+    # two runs of each so there are two pages
+    runs = [store.add(f"job{i}") for i in range(n_jobs) for _ in range(2)]
 
     ticks = 0
+    calls = []
+
+    def record(func: Callable) -> Callable:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            calls.append(ticks)
+            return func(*args, **kwargs)
+
+        return call
+
+    for name in ("get_run_ids", "query"):
+        monkeypatch.setattr(store.run_store, name, record(getattr(store.run_store, name)))
 
     async def ticker() -> None:
         nonlocal ticks
@@ -331,3 +415,206 @@ async def test_tree_yields_to_the_event_loop(tmp_path: Path) -> None:
 
     assert len(tree.nodes) == n_jobs
     assert ticks >= n_jobs
+    # the loop runs between calls into the run store
+    assert calls == sorted(set(calls))
+
+
+@pytest.mark.asyncio
+async def test_tree_finds_runs_by_args_at_any_time(tmp_path: Path) -> None:
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"})
+    day = 86400
+    root = store.add("root")
+    runs = [store.add("child", after=days * day) for days in (-30, 30)]
+    # held in memory only so not found by args
+    store.add("child", state="scheduled", after=40 * day, expected=True)
+
+    (_, child) = (await store.tree(root)).nodes
+
+    assert [r.run_id for r in child.runs] == [r.run_id for r in runs]
+
+
+@pytest.mark.asyncio
+async def test_tree_root_holds_a_scheduled_run_not_found_by_args(tmp_path: Path) -> None:
+    store = Store(tmp_path / "apsis.db", {"root": ()})
+    older = store.add("root")
+    # held in memory only
+    asked = store.add("root", state="scheduled", expected=True)
+
+    (root,) = (await store.tree(asked)).nodes
+
+    assert [r.run_id for r in root.runs] == [older.run_id, asked.run_id]
+    assert root.state == State.scheduled
+
+
+@pytest.mark.asyncio
+async def test_tree_keeps_only_runs_in_the_window_if_any(tmp_path: Path) -> None:
+    deps = {"root": (), "child": "root", "moved": "root"}
+    store = Store(tmp_path / "apsis.db", deps)
+    old = -30 * 86400
+    store.add("root", state="success", after=old)
+    root = store.add("root")
+    store.add("child", state="success", after=old)
+    run = store.add("child")
+    # only an old run of it depends on this root
+    store.add("moved", after=old)
+    store.add("moved", dep_date="other")
+
+    tree = await store.tree(root)
+
+    assert [[r.run_id for r in n.runs] for n in tree.nodes] == [[root.run_id], [run.run_id]]
+    assert tree.nodes[1].state == State.failure
+
+
+@pytest.mark.asyncio
+async def test_tree_looks_up_exact_args_when_it_has_every_param(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = {"root": (), "child": "root"}
+    store = Store(tmp_path / "apsis.db", deps, params={"child": ["date", "color"]})
+    root = store.add("root")
+    for color in ("blue", "red"):
+        store.add("child", color=color, dep_date="today")
+
+    exact = {}
+    get_run_ids = store.run_store.get_run_ids
+
+    def record(job_id: str, **kwargs: Any) -> list[str] | None:
+        exact[job_id] = kwargs["args"] is not None
+        return get_run_ids(job_id, **kwargs)
+
+    monkeypatch.setattr(store.run_store, "get_run_ids", record)
+    (_, *children) = (await store.tree(root)).nodes
+
+    assert [n.inst.args["color"] for n in children] == ["blue", "red"]
+    assert exact == {"root": True, "child": False}
+
+
+@pytest.mark.parametrize("computed, parents", [("left", "right left"), ("right", "left right")])
+@pytest.mark.asyncio
+async def test_tree_lists_parents_found_by_args_and_by_window(
+    tmp_path: Path, computed: str, parents: str
+) -> None:
+    deps = {"root": (), "left": "root", "right": "root", "join": ("left", "right")}
+    store = Store(tmp_path / "apsis.db", deps, computed=(computed,))
+    root = store.add("root")
+    store.add("left")
+    store.add("right")
+    # outside the window so only found by args
+    store.add("join", after=-30 * 86400)
+
+    (*_, join) = (await store.tree(root)).nodes
+
+    assert [p.job_id for p in join.parents] == parents.split()
+
+
+@pytest.mark.asyncio
+async def test_tree_reads_only_runs_with_the_args_in_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(apsis.downstream, "PAGE_RUNS", 2)
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"})
+    root = store.add("root")
+    runs = [root] + [store.add("child") for _ in range(3)]
+    for n in range(5):
+        store.add("child", f"other{n}")
+
+    reads = []
+    query = store.run_store.query
+
+    def record(**kwargs: Any) -> tuple[Time, list[Run]]:
+        reads.append(kwargs["run_ids"])
+        return query(**kwargs)
+
+    monkeypatch.setattr(store.run_store, "query", record)
+    monkeypatch.setattr(store.run_store, "query_page", None)
+    await store.tree(root)
+
+    assert [len(r) for r in reads] == [1, 2, 1]
+    assert set().union(*reads) == {r.run_id for r in runs}
+
+
+@pytest.mark.asyncio
+async def test_tree_uses_the_window_for_too_many_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(apsis.downstream, "MAX_LOOKUP_RUNS", 1)
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"})
+    root = store.add("root")
+    runs = [store.add("child") for _ in range(2)]
+
+    found, pages = [], []
+    get_run_ids, query_page = store.run_store.get_run_ids, store.run_store.query_page
+
+    def count_ids(job_id: str, **kwargs: Any) -> list[str] | None:
+        run_ids = get_run_ids(job_id, **kwargs)
+        found.append((job_id, len(run_ids)))
+        return run_ids
+
+    def count_pages(**kwargs: Any) -> tuple[list[Run], str | None]:
+        pages.append(kwargs["job_id"])
+        return query_page(**kwargs)
+
+    monkeypatch.setattr(store.run_store, "get_run_ids", count_ids)
+    monkeypatch.setattr(store.run_store, "query_page", count_pages)
+    (_, child) = (await store.tree(root)).nodes
+
+    assert [r.run_id for r in child.runs] == [r.run_id for r in runs]
+    assert found == [("root", 1), ("child", 2)]
+    assert pages == ["child"]
+
+
+@pytest.mark.asyncio
+async def test_tree_is_the_same_by_args_and_by_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = {"root": (), "child": "root", "other": "root", "join": ("child", "other")}
+    store = Store(tmp_path / "apsis.db", deps)
+    root = store.add("root")
+    store.add("child", state="success")
+    store.add("child")
+    store.add("child", "tomorrow")
+    store.add("other", state="running")
+    store.add("join", state="error")
+
+    pages = []
+    query_page = store.run_store.query_page
+
+    def record(**kwargs: Any) -> tuple[list[Run], str | None]:
+        pages.append(kwargs["job_id"])
+        return query_page(**kwargs)
+
+    monkeypatch.setattr(store.run_store, "query_page", record)
+    by_args = (await store.tree(root)).to_jso()
+    assert pages == []
+
+    # no index to look up args with
+    monkeypatch.setattr(store.db.run_db, "has_window_indexes", False)
+    by_window = (await store.tree(root)).to_jso()
+
+    assert set(pages) == set(deps)
+    assert by_args == by_window
+    assert [n["job_id"] for n in by_args["instances"]] == ["child", "other", "join"]
+
+
+@pytest.mark.asyncio
+async def test_tree_looks_up_a_job_once_for_each_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = {"root": (), "left": "root", "right": "root", "join": ("left", "right")}
+    store = Store(tmp_path / "apsis.db", deps)
+    root = store.add("root")
+    for job_id in ("left", "right", "join"):
+        store.add(job_id)
+
+    lookups = Counter()
+    get_run_ids = store.run_store.get_run_ids
+
+    def count(job_id: str, **kwargs: Any) -> list[str] | None:
+        lookups[job_id] += 1
+        return get_run_ids(job_id, **kwargs)
+
+    monkeypatch.setattr(store.run_store, "get_run_ids", count)
+    (*_, join) = (await store.tree(root)).nodes
+
+    assert [p.job_id for p in join.parents] == ["left", "right"]
+    assert lookups == {"root": 1, "left": 1, "right": 1, "join": 1}

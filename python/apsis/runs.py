@@ -631,12 +631,17 @@ class RunStore:
         :return:
           `in_memory_list, db_kwargs` for `RunDB.query` or `RunDB.query_paged`.
         """
-        in_memory = itertools.chain(self.__expected_runs.values(), self.__active_runs.values())
-
-        # Check IDs first so we don't match arguments on unrelated runs.
-        if run_ids is not None:
+        # Look up IDs first so we don't walk or match arguments on unrelated runs.
+        if run_ids is None:
+            in_memory = itertools.chain(self.__expected_runs.values(), self.__active_runs.values())
+        else:
             run_ids = set(iterize(run_ids))
-            in_memory = (r for r in in_memory if r.run_id in run_ids)
+            in_memory = (
+                runs[i]
+                for runs in (self.__expected_runs, self.__active_runs)
+                for i in run_ids
+                if i in runs
+            )
 
         if job_id is not None:
             in_memory = (r for r in in_memory if r.inst.job_id == job_id)
@@ -700,6 +705,21 @@ class RunStore:
             min_timestamp=min_ts,
         )
         return in_memory_list, db_kwargs
+
+    def get_run_ids(
+        self,
+        job_id: str,
+        *,
+        args: dict[str, str] | None = None,
+        with_args: dict[str, str] | None = None,
+        limit: int,
+    ) -> list[str] | None:
+        """Returns IDs of `job_id` runs in the DB, not expected ones, or none without the index."""
+        if not self.__run_db.has_window_indexes:
+            return None
+        return self.__run_db.query_run_ids(
+            job_id=job_id, args=args, with_args=with_args, limit=limit
+        )
 
     def query_page(
         self,

@@ -128,10 +128,15 @@ must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
 ``not-succeeded``.  See :doc:`jobs` for what each value means.
 
 The downstream tree of a run lists the job instances, a job and its args, that
-depend on it.  It only looks at runs whose schedule time is from
+depend on it.  When a dependency passes at least one of the upstream job's args
+straight through, Apsis finds the dependent job's runs by those args, whenever
+they were scheduled, and lists only an instance's runs in a time window if it
+has any there.  Otherwise, such as when the dependency computes every arg with a
+template or when too many runs have those args, it only looks at runs in the
+window.  The window is the schedule times from
 ``rerun.downstream.window_before`` before to ``rerun.downstream.window_after``
-after the schedule time of the run asked about.  Both are durations, which
-default to three days and seven days.
+after that of the run asked about.  Both are durations, which default to three
+days and seven days.
 
 ``rerun.downstream.max_runs`` is the most instances the tree lists below the run,
 and defaults to 500.  A larger tree is cut short and says so.

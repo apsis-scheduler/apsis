@@ -4,16 +4,17 @@ Job instances downstream of a run through dependency conditions.
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Sequence, Set
+from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
 from ora import Time
 from typing import NamedTuple
 
 from .cond.dependency import Dependency
 from .config import RERUN_MAX_RUNS, RERUN_WINDOW_AFTER, RERUN_WINDOW_BEFORE
-from .jobs import Jobs
+from .jobs import Job, Jobs
+from .lib.itr import chunks
 from .lib.py import get_cfg
-from .runs import Instance, Run, RunStore
+from .runs import Instance, Run, RunStore, is_template, run_number, template_expand
 from .scheduler import get_horizon
 from .states import State
 
@@ -21,6 +22,11 @@ from .states import State
 CHOICES = ("not-succeeded", "always")
 # most runs read before yielding to the event loop
 PAGE_RUNS = 200
+# most runs looked up by args before reading by schedule time instead
+MAX_LOOKUP_RUNS = 10 * PAGE_RUNS
+
+# runs of each instance of a job and its instances under each parent
+Grouped = tuple[dict[Instance, list[Run]], dict[Instance, set[Instance]]]
 
 
 @dataclass
@@ -147,6 +153,45 @@ def _window_time(run: Run) -> Time:
     return run.times.get("schedule", run.timestamp)
 
 
+def _get_upstream(runs: Iterable[Run]) -> set[Instance]:
+    """Returns the instances that the bound dependencies of `runs` name."""
+    return {
+        Instance(c.job_id, c.args) for r in runs for c in r.conds or () if isinstance(c, Dependency)
+    }
+
+
+def get_lookups(
+    job: Job, parent: Instance, parent_params: Set[str] | None
+) -> list[dict[str, str]] | None:
+    """Returns args that find the runs of `job` depending on `parent`, or none if args can't."""
+    if parent_params is None:
+        return None
+    shared = {p: v for p, v in parent.args.items() if p in parent_params}
+    lookups = []
+    for cond in job.conds:
+        if not isinstance(cond, Dependency) or cond.enabled is False:
+            continue
+        # a templated job id may expand to the parent job
+        if cond.job_id != parent.job_id and not is_template(cond.job_id):
+            continue
+        try:
+            if any(
+                p in cond.args
+                and not is_template(cond.args[p])
+                and template_expand(cond.args[p], {}) != v
+                for p, v in shared.items()
+            ):
+                # a constant differs from the parent's arg
+                continue
+        except SyntaxError:
+            return None
+        args = {p: v for p, v in shared.items() if p in job.params and p not in cond.args}
+        if not args:
+            return None
+        lookups.append(args)
+    return lookups
+
+
 async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree:
     """Walks the instances downstream of `run` breadth first, yielding to the event loop."""
     time = _window_time(run)
@@ -156,61 +201,113 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     max_runs = get_cfg(cfg, "rerun.downstream.max_runs", RERUN_MAX_RUNS)
     loaded = {}
 
-    async def load(
-        job_id: str,
-    ) -> tuple[dict[Instance, list[Run]], dict[Instance, set[Instance]]]:
-        """Returns runs of each instance of `job_id` and its instances under each parent."""
-        if job_id not in loaded:
-            runs, cursor = [], None
-            while True:
-                page, cursor = run_store.query_page(
-                    job_id=job_id, cursor=cursor, limit=PAGE_RUNS, limit_lookback=False
-                )
-                runs += [r for r in page if since <= _window_time(r) < until]
-                await asyncio.sleep(0)
-                # lower run numbers were created earlier still, too early to be in the window
-                # unless scheduled more than one horizon ahead
-                if cursor is None or page[-1].timestamp < since - horizon:
-                    break
+    def in_window(run: Run) -> bool:
+        """Returns true if `run` is in the schedule time window."""
+        return since <= _window_time(run) < until
 
-            insts, under = defaultdict(list), defaultdict(set)
-            for r in reversed(runs):
-                insts[r.inst].append(r)
-                for cond in r.conds or ():
-                    if isinstance(cond, Dependency):
-                        under[Instance(cond.job_id, cond.args)].add(r.inst)
-            loaded[job_id] = insts, under
-        return loaded[job_id]
+    async def read_window(job_id: str) -> list[Run]:
+        """Returns the runs of `job_id` in the schedule time window, newest first."""
+        runs, cursor = [], None
+        while True:
+            page, cursor = run_store.query_page(
+                job_id=job_id, cursor=cursor, limit=PAGE_RUNS, limit_lookback=False
+            )
+            runs += [r for r in page if in_window(r)]
+            await asyncio.sleep(0)
+            # lower run numbers were created earlier still, too early to be in the window
+            # unless scheduled more than one horizon ahead
+            if cursor is None or page[-1].timestamp < since - horizon:
+                return runs
 
-    root_insts, _ = await load(run.inst.job_id)
+    async def read_args(job_id: str, args: dict[str, str]) -> list[Run] | None:
+        """Returns runs of `job_id` with `args`, newest first, or none if unusable."""
+        try:
+            # args with every param of the job can seek the index
+            exact = args.keys() >= jobs.get_job(job_id).params
+        except LookupError:
+            exact = False
+        run_ids = run_store.get_run_ids(
+            job_id, args=args if exact else None, with_args=args, limit=MAX_LOOKUP_RUNS + 1
+        )
+        await asyncio.sleep(0)
+        if run_ids is None or len(run_ids) > MAX_LOOKUP_RUNS:
+            return None
+        runs = []
+        for page in chunks(run_ids, PAGE_RUNS):
+            runs += run_store.query(run_ids=page, limit_lookback=False)[1]
+            await asyncio.sleep(0)
+        return sorted(runs, key=lambda r: run_number(r.run_id), reverse=True)
+
+    async def load(job_id: str, args: dict[str, str] | None) -> Grouped | None:
+        """Returns grouped runs of `job_id` with `args`, or in the window if `args` is none."""
+        key = job_id, None if args is None else frozenset(args.items())
+        if key not in loaded:
+            runs = await (read_window(job_id) if args is None else read_args(job_id, args))
+            if runs is None:
+                loaded[key] = None
+            else:
+                insts, under = defaultdict(list), defaultdict(set)
+                for r in reversed(runs):
+                    insts[r.inst].append(r)
+                for inst, inst_runs in insts.items():
+                    # runs outside the window only count if none are inside
+                    insts[inst] = [r for r in inst_runs if in_window(r)] or inst_runs
+                    for parent in _get_upstream(insts[inst]):
+                        under[parent].add(inst)
+                loaded[key] = insts, under
+        return loaded[key]
+
+    async def find(job_id: str, lookups: list[dict[str, str]] | None) -> list[Grouped]:
+        """Returns grouped runs of `job_id` for each lookup, or of the window if one fails."""
+        if lookups is not None:
+            found = [await load(job_id, a) for a in lookups]
+            if None not in found:
+                return found
+        return [await load(job_id, None)]
+
+    args = run.inst.args
+    ((root_insts, _),) = await find(run.inst.job_id, [args] if args else None)
     try:
         rerun = jobs.get_job(run.inst.job_id).get_rerun(cfg)
     except LookupError:
         # the job was removed
         rerun = None
 
-    root = Node(run.inst, root_insts.get(run.inst) or [run], rerun)
+    root_runs = root_insts.get(run.inst, [])
+    if run not in root_runs:
+        # the run asked about is always listed
+        root_runs = sorted([*root_runs, run], key=lambda r: run_number(r.run_id))
+    root = Node(run.inst, root_runs, rerun)
     nodes = {root.inst: root}
     walk = [root]
     truncated = False
     # walk grows as it goes
     for node in walk:
+        try:
+            params = jobs.get_job(node.inst.job_id).params
+        except LookupError:
+            # the root's job was removed
+            params = None
         children = {}
         for job_id in jobs.get_dependents(node.inst.job_id):
-            insts, under = await load(job_id)
-            children |= {i: insts[i] for i in under.get(node.inst, ())}
+            lookups = get_lookups(jobs.get_job(job_id), node.inst, params)
+            for insts, under in await find(job_id, lookups):
+                children |= {i: insts[i] for i in under.get(node.inst, ())}
 
         for inst in sorted(children):
-            if inst == root.inst:
-                continue
             if inst not in nodes:
                 if len(walk) > max_runs:
                     truncated = True
                     continue
                 rerun = jobs.get_job(inst.job_id).get_rerun(cfg)
-                nodes[inst] = Node(inst, children[inst], rerun, node.depth + 1)
+                nodes[inst] = Node(inst, children[inst], rerun, node.depth + 1, [node.inst])
                 walk.append(nodes[inst])
-            nodes[inst].parents.append(node.inst)
         await asyncio.sleep(0)
+
+    # any instance in the tree that a node depends on is a parent, the tree parent first
+    order = {n.inst: i for i, n in enumerate(walk)}
+    for node in walk[1:]:
+        others = _get_upstream(node.runs) & order.keys() - set(node.parents)
+        node.parents += sorted(others, key=order.__getitem__)
 
     return Tree(walk, truncated)

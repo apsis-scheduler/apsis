@@ -649,6 +649,23 @@ class RunDB:
         )
         return runs
 
+    def query_run_ids(
+        self,
+        *,
+        job_id: str,
+        args: dict[str, str] | None = None,
+        with_args: dict[str, str] | None = None,
+        limit: int,
+    ) -> list[str]:
+        """Returns up to `limit` IDs of `job_id` runs that `query` would match, from the index."""
+        expr = self.__build_where(job_id=job_id, args=args, with_args=with_args)
+        where = expr.compile(self.__engine)
+        rows = self.__connection.connection.execute(
+            f"SELECT rowid FROM runs INDEXED BY idx_runs_job_args WHERE {where} LIMIT ?",
+            (*(where.params[n] for n in where.positiontup), limit),
+        ).fetchall()
+        return [_make_run_id(rowid) for (rowid,) in rows]
+
     @staticmethod
     def __window_columns(labels: bool) -> str:
         """

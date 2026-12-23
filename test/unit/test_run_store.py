@@ -188,6 +188,21 @@ def test_run_store_query_no_duplicates_after_transition(tmp_path):
     assert [r.run_id for r in result] == [run.run_id]
 
 
+def test_run_store_query_run_ids_in_memory_and_db(tmp_path):
+    store = _make_store(tmp_path)
+    expected = Run(Instance("job", {}), expected=True)
+    _schedule(store, expected)
+    active = store.get(_make_active(store))[1]
+    finished = _persist_run(store, "job")
+    _persist_run(store, "job")
+
+    _, runs = store.query(run_ids=[expected.run_id, active.run_id, finished.run_id])
+
+    assert sorted(r.run_id for r in runs) == [expected.run_id, active.run_id, finished.run_id]
+    # in memory runs are the shared objects
+    assert all(any(r is m for r in runs) for m in (expected, active))
+
+
 def test_run_store_finished_run_not_in_memory(tmp_path):
     """A finished run must not be retained in the in-memory expected map."""
     store = _make_store(tmp_path)
