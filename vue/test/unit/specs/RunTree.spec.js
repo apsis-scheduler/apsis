@@ -1,0 +1,94 @@
+import Vue from 'vue'
+import RunTree from '@/components/RunTree'
+
+function row(key, parent, job_id = 'test/' + key) {
+  return {key, parent, job_id}
+}
+
+// a is above b and c, b is above d, and e sits under a row that isn't there
+const ROWS = [
+  row('a', undefined, 'prices/load'),
+  row('b', 'a', 'options/build'),
+  row('c', 'a', 'symbols/check'),
+  row('d', 'b', 'options/Report'),
+  row('e', 'missing', 'prices/export'),
+]
+
+function mount(rows) {
+  return new Vue({
+    render: h => h(RunTree, {
+      props: {rows},
+      scopedSlots: {row: ({ row }) => h('span', {class: 'key'}, row.key)},
+    }),
+  }).$mount()
+}
+
+// the key, depth and count text of each row shown
+function shown(vm) {
+  return Array.from(vm.$el.querySelectorAll('li'), li => [
+    li.querySelector('.key').textContent,
+    parseInt(li.style.paddingLeft) / 24,
+    li.querySelector('.below').textContent.trim(),
+  ])
+}
+
+const keys = vm => shown(vm).map(([key]) => key)
+
+function button(vm, label) {
+  return Array.from(vm.$el.querySelectorAll('button'))
+    .find(b => b.getAttribute('aria-label') === label || b.textContent.trim() === label)
+}
+
+async function click(vm, label) {
+  button(vm, label).click()
+  await Vue.nextTick()
+}
+
+async function filter(vm, text) {
+  const input = vm.$el.querySelector('label input')
+  input.value = text
+  input.dispatchEvent(new Event('input'))
+  input.dispatchEvent(new Event('change'))
+  await Vue.nextTick()
+}
+
+describe('RunTree', () => {
+  test('rows are indented under their parents', () => {
+    expect(shown(mount(ROWS))).toEqual([['a', 0, ''], ['b', 1, ''], ['d', 2, ''], ['c', 1, ''], ['e', 0, '']])
+    expect(shown(mount([]))).toEqual([])
+  })
+
+  test('closing a row hides the rows under it and counts them', async () => {
+    const vm = mount(ROWS)
+    await click(vm, 'Collapse prices/load')
+    expect(shown(vm)).toEqual([['a', 0, '3 below'], ['e', 0, '']])
+    await click(vm, 'Expand prices/load')
+    expect(keys(vm)).toEqual(['a', 'b', 'd', 'c', 'e'])
+  })
+
+  test('many rows start closed below the top level, and all open or close together', async () => {
+    const leaves = Array.from({length: 49}, (_, i) => row('x' + i, 'b'))
+    const vm = mount([row('a'), row('b', 'a'), ...leaves])
+    expect(shown(vm)).toEqual([['a', 0, '50 below']])
+    await click(vm, 'Expand test/a')
+    expect(shown(vm)).toEqual([['a', 0, ''], ['b', 1, '49 below']])
+    await click(vm, 'Expand All')
+    expect(keys(vm).length).toBe(51)
+    await click(vm, 'Collapse All')
+    expect(keys(vm)).toEqual(['a'])
+  })
+
+  test('the job name filter shows matching rows with the rows above them', async () => {
+    const vm = mount(ROWS)
+    await click(vm, 'Collapse prices/load')
+    await filter(vm, 'report')
+    expect(keys(vm)).toEqual(['a', 'b', 'd'])
+    // nothing opens or closes while filtering
+    expect(Array.from(vm.$el.querySelectorAll('button'), b => [b.textContent.trim(), b.disabled]))
+      .toEqual([['Expand All', true], ['Collapse All', true]])
+    await filter(vm, 'PRICES exp')
+    expect(keys(vm)).toEqual(['e'])
+    await filter(vm, '')
+    expect(keys(vm)).toEqual(['a', 'e'])
+  })
+})

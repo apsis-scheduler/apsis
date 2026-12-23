@@ -58,4 +58,31 @@ describe('RunView.vue', () => {
     await new Promise(resolve => setTimeout(resolve))
     expect(favicon()).toEqual('/static/favicon.svg')
   })
+
+  it('links to the rerun batch of a run in one', async () => {
+    global.fetch = jest.fn(() => new Promise(() => {}))
+    const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
+    store.state.runs = new Map([['r1', run]])
+    const link = {
+      props: ['to'],
+      render(h) { return h('a', {attrs: {'data-to': JSON.stringify(this.to)}}, this.$slots.default) },
+    }
+    const vm = new (Vue.extend(RunView))({
+      components: {'router-link': link},
+      propsData: { run_id: 'r1' },
+    }).$mount()
+    const row = () => Array.from(vm.$el.querySelectorAll('th'))
+      .find(th => th.textContent.trim() === 'rerun batch')
+
+    vm.run = {...run, meta: {}}
+    await vm.$nextTick()
+    expect(row()).toBe(undefined)
+
+    vm.run = {...run, meta: {rerun_batch: {id: 'b1'}}}
+    await vm.$nextTick()
+    const anchor = row().nextElementSibling.querySelector('a')
+    expect(anchor.textContent.trim()).toEqual('b1')
+    expect(JSON.parse(anchor.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b1'}})
+    vm.$destroy()
+  })
 })

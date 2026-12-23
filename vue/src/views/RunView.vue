@@ -56,6 +56,12 @@ div
               th next run
               td: Run(:run-id="retry.next")
 
+            tr(v-if="rerunBatchId")
+              th rerun batch
+              td: router-link.run-link(
+                :to="{ name: 'rerun-batch', params: { batch_id: rerunBatchId } }"
+              ) {{ rerunBatchId }}
+
             tr(v-if="run.program")
               th program
               td.no-padding: Program(:program="run.program")
@@ -206,6 +212,11 @@ export default {
       // the updates socket carries newer metadata than the fetched run
       const meta = this.meta || (this.run && this.run.meta)
       return meta ? meta.retry : undefined
+    },
+
+    rerunBatchId() {
+      const batch = this.run && this.run.meta && this.run.meta.rerun_batch
+      return batch ? batch.id : undefined
     },
   },
 

@@ -6,6 +6,7 @@ import { setTitle } from '@/page'
 import AgentsView   from '@/views/AgentsView'
 import JobView      from '@/views/JobView'
 import JobsView     from '@/views/JobsView'
+import RerunBatchView from '@/views/RerunBatchView'
 import RunView      from '@/views/RunView'
 import RunsView     from '@/views/RunsView'
 
@@ -50,10 +51,16 @@ const router = new Router({
       meta: { title: 'runs' },
       component: RunsView,
     },
+    {
+      path: '/batches/:batch_id',
+      props: true,
+      name: 'rerun-batch',
+      component: RerunBatchView,
+    },
   ]
 })
 
-// job and run views set their own titles
+// job, run and rerun batch views set their own titles
 router.afterEach(to => {
   if (to.meta.title)
     setTitle(to.meta.title)

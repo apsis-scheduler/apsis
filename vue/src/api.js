@@ -39,6 +39,14 @@ export function getRerunUrl(run_id) {
   return getUrl('runs', run_id, 'rerun')
 }
 
+export function getRerunBatchUrl(batch_id) {
+  return getUrl('rerun_batches', batch_id)
+}
+
+export function getRerunBatchCancelUrl(batch_id) {
+  return getUrl('rerun_batches', batch_id, 'cancel')
+}
+
 export function getRunUpdatesUrl(run_id, init) {
   const url = getUrl('runs', run_id, 'updates')
   url.protocol = WS_PROTOCOL

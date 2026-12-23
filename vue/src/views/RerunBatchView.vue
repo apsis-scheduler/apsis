@@ -1,0 +1,269 @@
+<template lang="pug">
+div
+  div(v-if="batch")
+    div.title
+      | Rerun batch {{ batch_id }}
+    div.subhead
+      | rerun of&nbsp;
+      Run(:run-id="batch.run_id")
+      | &nbsp;with {{ CHOICE_NAMES[batch.choice] }}, started&nbsp;
+      Timestamp(:time="batch.time")
+      span(v-if="batch.user") &nbsp;by {{ batch.user }}
+
+    div.counts.row-centered
+      span.row-centered(v-for="state in sortStates(Object.keys(batch.counts))" :key="state")
+        | {{ batch.counts[state] }}&nbsp;
+        State(:state="state" name)
+      button.cancel(v-if="cancellable" @click="confirming = true") Cancel
+
+    div.skipped(v-if="skipped !== null") Skipped {{ skipped }} {{ skipped === 1 ? 'run' : 'runs' }}.
+
+    Frame(title="Runs")
+      RunTree(:rows="rows")
+        template(slot="row" slot-scope="{ row }")
+          div.run-row
+            Run(:run-id="row.key")
+            div.job
+              JobWithArgs(:job-id="row.job_id" :args="row.run.args")
+              span.also(v-if="row.others.length > 0") also waits on {{ row.others.join(', ') }}
+            State.state(:state="row.run.state" name)
+
+  div.error-message(v-else-if="batch === undefined") No such rerun batch.
+
+  //- the modal takes its own element out of the page, so the v-if goes on a wrapper
+  div(v-if="confirming")
+    ConfirmationModal(
+      :message="'Skip the scheduled and waiting runs of rerun batch ' + batch_id + '?'"
+      :ok="cancelBatch"
+      :cancel="closeModal"
+    )
+
+</template>
+
+<script>
+import { without } from 'lodash'
+
+import * as api from '@/api'
+import ConfirmationModal from '@/components/ConfirmationModal'
+import Frame from '@/components/Frame'
+import JobWithArgs from '@/components/JobWithArgs'
+import Run from '@/components/Run'
+import RunTree from '@/components/RunTree'
+import State from '@/components/State'
+import Timestamp from '@/components/Timestamp'
+import { setTitle } from '@/page'
+import { isComplete, sortStates } from '@/runs'
+import store from '@/store'
+
+// ms from the end of one read of an unfinished batch to the next
+const POLL_INTERVAL = 3000
+
+const CHOICE_NAMES = {
+  'not-succeeded': 'failed and errored',
+  'always': 'all',
+}
+
+export default {
+  props: ['batch_id'],
+
+  components: {
+    ConfirmationModal,
+    Frame,
+    JobWithArgs,
+    Run,
+    RunTree,
+    State,
+    Timestamp,
+  },
+
+  data() {
+    return {
+      CHOICE_NAMES,
+      // null until first read, undefined if there's no such batch
+      batch: null,
+      confirming: false,
+      // number of runs the last cancel skipped
+      skipped: null,
+    }
+  },
+
+  computed: {
+    // true while another read may show something new
+    unfinished() {
+      if (this.batch === null)
+        return true
+      return this.batch !== undefined && this.batch.runs.some(run => !isComplete(run.state))
+    },
+
+    cancellable() {
+      return this.batch.runs.some(run => run.state === 'scheduled' || run.state === 'waiting')
+    },
+
+    // tree rows, each under the first run in the batch that its run is pinned to
+    rows() {
+      const runIds = new Set(this.batch.runs.map(run => run.run_id))
+      return this.batch.runs.map(run => {
+        const parent = run.pinned.find(run_id => runIds.has(run_id))
+        return {
+          key: run.run_id,
+          parent,
+          job_id: run.job_id,
+          run,
+          others: parent ? without(run.pinned, parent) : [],
+        }
+      })
+    },
+  },
+
+  methods: {
+    sortStates,
+
+    closeModal() {
+      this.confirming = false
+    },
+
+    initBatch() {
+      this.stopReading()
+      // state of reading this batch, replaced when the page moves to another
+      this.poll = {timer: null, reading: false, again: false}
+      this.batch = null
+      this.confirming = false
+      this.skipped = null
+      setTitle(this.batch_id, 'rerun batch')
+      this.readBatch()
+    },
+
+    stopReading() {
+      if (this.poll)
+        window.clearTimeout(this.poll.timer)
+      this.poll = null
+    },
+
+    readBatch() {
+      const poll = this.poll
+      window.clearTimeout(poll.timer)
+      if (poll.reading) {
+        // the reply in flight may be older than a cancel, so read again after it
+        poll.again = true
+        return
+      }
+      poll.reading = true
+
+      const url = api.getRerunBatchUrl(this.batch_id)
+      fetch(url)
+        .then(async (response) => {
+          const reply = response.ok ? await response.json() : await response.text()
+          // drop the reply if the page moved on or closed
+          if (poll !== this.poll)
+            return
+          if (response.ok)
+            this.batch = Object.freeze(reply)
+          else if (response.status === 404)
+            this.batch = undefined
+          else
+            store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + reply)
+        })
+        .catch(err => {
+          if (poll === this.poll)
+            store.state.errors.push('fetch ' + url + ' ' + err)
+        })
+        .then(() => {
+          poll.reading = false
+          if (poll !== this.poll)
+            return
+          if (poll.again) {
+            poll.again = false
+            this.readBatch()
+          }
+          else if (this.unfinished)
+            poll.timer = window.setTimeout(() => this.readBatch(), POLL_INTERVAL)
+        })
+    },
+
+    cancelBatch() {
+      this.closeModal()
+      const poll = this.poll
+      const url = api.getRerunBatchCancelUrl(this.batch_id)
+      fetch(url, {method: 'POST'})
+        .then(async (response) => {
+          if (!response.ok) {
+            store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + await response.text())
+            return
+          }
+          const { run_ids } = await response.json()
+          if (poll !== this.poll)
+            return
+          this.skipped = run_ids.length
+          this.readBatch()
+        })
+        .catch(err => { store.state.errors.push('fetch ' + url + ' ' + err) })
+    },
+  },
+
+  created() {
+    this.initBatch()
+  },
+
+  beforeDestroy() {
+    this.stopReading()
+  },
+
+  watch: {
+    batch_id() {
+      this.initBatch()
+    },
+  },
+}
+</script>
+
+<style lang="scss" scoped>
+@import '@/styles/vars.scss';
+
+.title {
+  margin-bottom: 0.5rem;
+}
+
+.subhead {
+  margin-bottom: 1rem;
+  font-size: 130%;
+}
+
+.counts {
+  flex-wrap: wrap;
+  gap: 8px 3ch;
+  margin-bottom: 1rem;
+}
+
+// looks like the run page's operation buttons
+.cancel {
+  padding: 6px 8px;
+  border-color: #aaa;
+  font-size: 85%;
+  text-transform: uppercase;
+}
+
+.skipped {
+  margin-bottom: 1rem;
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 2ch;
+
+  .job {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .also {
+    margin-left: 2ch;
+    font-size: 85%;
+    color: $global-light-color;
+  }
+
+  .state {
+    width: 14ch;
+  }
+}
+</style>
