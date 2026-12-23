@@ -4,6 +4,7 @@ Tests rerunning a run on a different env.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
 from pathlib import Path
 
 import httpx
@@ -273,7 +274,8 @@ def test_refused(tmp_path: Path) -> None:
             assert message in res.json()["error"], (job_id, body)
 
         changes = {"changes": {"env": "new"}}
-        refused(changes, 403, "not allowed", headers={"X-Remote-User": "bob"})
+        for body in (changes, changes | {"downstream": "always"}):
+            refused(body, 403, "not allowed", headers={"X-Remote-User": "bob"})
         # a prefix of new1 matches the pattern
         for name in ("New", "new1", "", 5):
             refused({"changes": {"env": name}}, 400, "doesn't match")
@@ -298,6 +300,40 @@ def test_refused(tmp_path: Path) -> None:
         assert client.get(url).json() == {"env": {"current": "old", "pattern": pattern}}
         assert client.get(url, headers={"X-Remote-User": "bob"}).json() == {}
         assert client.get("/api/v1/runs/r999/rerun_changes").status_code == 404
+
+
+def test_unprintable_env_name(tmp_path: Path) -> None:
+    jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
+    # loose enough to let anything but a slash through
+    with _alice(jobs, _cfg(tmp_path, "[^/]+")) as (_, client):
+        run_id = _schedule(client, "build", LATER)
+
+        for name in ("a\nb", "a\x1bb", "a\x00b", "a\ud800b"):
+            # httpx can't encode a lone surrogate, so send it escaped
+            body = json.dumps({"changes": {"env": name}})
+            res = client.post(f"/api/v1/runs/{run_id}/rerun", content=body)
+            assert res.status_code == 400, (name, res.text)
+            assert "isn't printable" in res.json()["error"], name
+
+        assert list(client.get("/api/v1/jobs/build/runs").json()["runs"]) == [run_id]
+
+
+def test_proxy_user_is_normalised(tmp_path: Path) -> None:
+    jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
+    cfg = _cfg(tmp_path)
+    cfg["rerun"]["changes"]["users"] = ["alice", "Carol"]
+    with _alice(jobs, cfg) as (svc, client):
+        run_id = _schedule(client, "build", LATER)
+        url = f"/api/v1/runs/{run_id}/rerun"
+        body = {"changes": {"env": "new"}}
+
+        res = client.post(url, json=body, headers={"X-Remote-User": "Alice@EXAMPLE.COM"})
+        assert svc.get_run(_new_run_id(res))["meta"]["rerun_changes"]["user"] == "alice"
+
+        # the user is lowercased, so an upper case name in users matches nobody
+        for user in ("Carol", "carol"):
+            res = client.post(url, json=body, headers={"X-Remote-User": user})
+            assert res.status_code == 403, (user, res.text)
 
 
 @pytest.mark.parametrize(

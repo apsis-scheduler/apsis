@@ -168,8 +168,8 @@ as another released build of the code it runs.  This is off by default.
 changed, with ``{env}`` exactly once where the env name goes.  It has to match
 that whole word, and the env name has to be a single part of the path.
 ``rerun.changes.env.pattern`` is a regular expression that a new env name must
-match in full.  Give both or neither.  Apsis doesn't check that the new command
-exists before running it.
+match in full, and the new name has to be printable.  Give both or neither.
+Apsis doesn't check that the new command exists before running it.
 
 ``rerun.changes.users`` is a list of user names as ``apsis`` logs them, lowercase
 and without a realm.  Changes need :ref:`proxy auth <proxy-auth>`, since without

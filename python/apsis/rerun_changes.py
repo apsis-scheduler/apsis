@@ -69,6 +69,8 @@ def check_changes(
         raise RunError(f"env name {name!r} doesn't match {pattern}")
     if not _is_path_part(name):
         raise RunError(f"env name {name!r} isn't a single path part")
+    if not name.isprintable():
+        raise RunError(f"env name {name!r} isn't printable")
     path = template.replace("{env}", name)
     env = {"from": old_name, "to": name, "from_path": word, "path": path}
     return {"user": user, "env": env}
@@ -91,7 +93,9 @@ def get_changeable(
 def describe_changes(changes: dict) -> str:
     """Returns what `changes` do, to end a run log line."""
     env = changes["env"]
-    return f" with env {env['to']} instead of {env['from']}"
+    # the old name is from the job, which may break the log line
+    old = env["from"] if env["from"].isprintable() else repr(env["from"])
+    return f" with env {env['to']} instead of {old}"
 
 
 def apply_changes(run: Run, changes: dict | None) -> None:

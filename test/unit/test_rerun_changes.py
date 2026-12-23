@@ -216,6 +216,18 @@ async def test_changed_run_starts_from_job_command(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_log_line_with_unprintable_old_env(tmp_path: Path) -> None:
+    apsis, db, old = await _make_apsis(tmp_path)
+    apsis.jobs = Jobs(_jobs(_argv_program("a", "o\nld")), db.job_db)
+
+    run = await _rerun(apsis, old, "new")
+
+    line = f"scheduled as rerun of {old.run_id} with env new instead of 'o\\nld'"
+    assert line in run_log(apsis, run.run_id)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
 async def test_env_of_other_job_command(tmp_path: Path) -> None:
     apsis, db, old = await _make_apsis(tmp_path)
     program = {"type": "procstar", "argv": ["/bin/job"], "group_id": "default"}
