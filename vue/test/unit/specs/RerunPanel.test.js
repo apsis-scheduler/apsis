@@ -458,6 +458,20 @@ describe('rerun panel', () => {
     expect(text(find('.rerun-panel .error-message'))).toBe(message)
   })
 
+  test('rerun dependents with none ticked is still sent for the server to judge', async () => {
+    await openDownstream({instances: [instance('deploy/model', 'running', [ROOT], out('in-flight'))]})
+    expect(footer()).toEqual(['this run', 'Rerun 1'])
+    await click(submit())
+    const sent = take('/r1/rerun')
+    expect(JSON.parse(sent.options.body))
+      .toEqual({downstream: 'not-succeeded', include: [], rerun_root: true})
+
+    const message = 'prices/load(date=2026-12-05) is already being rerun'
+    sent.resolve(failed(JSON.stringify({error: message})))
+    await flush()
+    expect(text(find('.footer .error-message'))).toBe(message)
+  })
+
   test('the run page can send while the tree is read and after the read fails', async () => {
     await open()
     expect(submit().disabled).toBe(false)

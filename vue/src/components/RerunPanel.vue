@@ -28,7 +28,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
 
     div.muted.status(v-if="tree === null") Reading dependents...
     div.error-message(v-else-if="tree === undefined")
-      | Couldn't read the dependents, so only this run can be rerun.
+      | Couldn't read the dependents{{ held ? '.' : ', so only this run can be rerun.' }}
     template(v-else-if="tree.instances.length > 0")
       div.downstream
         label.check
@@ -389,7 +389,8 @@ export default {
         return
       const options = {method: 'POST'}
       const body = {}
-      if (this.downstreamCount > 0)
+      // sent with nothing ticked too, so that the server checks the rerun
+      if (this.downstream && this.instances.length > 0)
         Object.assign(body, {
           downstream: this.choice,
           include: getInclude(this.instances, this.ticked),
@@ -397,7 +398,7 @@ export default {
         })
       if (!isEmpty(this.changes))
         body.changes = this.changes
-      // with nothing downstream or changed this is a plain rerun, which has no body
+      // with no dependents asked for and nothing changed this is a plain rerun, which has no body
       if (!isEmpty(body)) {
         options.headers = {'Content-Type': 'application/json'}
         options.body = JSON.stringify(body)

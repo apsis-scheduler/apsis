@@ -424,6 +424,17 @@ describe('rerun batch page', () => {
     expect(find('.submit').disabled).toBe(true)
     await respond(failed(500))
     expect(find('.submit').disabled).toBe(true)
+    expect(text(find('.rerun-panel .error-message'))).toBe('Couldn\'t read the dependents.')
+  })
+
+  test('a tree with no dependents is a plain rerun also from rerun failed', async () => {
+    await respond(batch(FINISHED))
+    await click('.rerun-failed', 'Rerun failed')
+    await respond(startRun('failure'))
+    await respond(ok({root: {...ROOT, state: 'failure'}, instances: [], truncated: false, counts: {}}))
+    find('.submit').click()
+    await flush()
+    expect(fetches[0].options).toEqual({method: 'POST'})
   })
 
   test('escape in the filter box of the page leaves the panel open', async () => {
