@@ -35,9 +35,9 @@ from .lib.parse import nparse_duration
 from .lib.py import get_cfg, more_gc_stats
 from .lib.sys import to_signal
 from .output import OutputStore
-from .program.base import _InternalProgram
+from .program.base import _InternalProgram, Program
 from .program.base import Output, OutputMetadata
-from .rerun_changes import META_KEY, apply_changes
+from .rerun_changes import META_KEY, apply_changes, describe_changes
 from . import runs
 from .run_log import RunLog
 from .run_snapshot import snapshot_run
@@ -597,6 +597,13 @@ class Apsis:
         else:
             raise RunError(f"can't start {run.run_id} in state {run.state.name}")
 
+    def get_job_program(self, run: Run) -> Program:
+        """Returns the program the job of `run` binds now, without changes, or raises RunError."""
+        try:
+            return self.__bind_copy(run, {}, {}).program
+        except Exception as exc:
+            raise RunError(f"can't bind the job of {run.run_id}: {exc}") from exc
+
     async def refresh(self, run: Run) -> None:
         """
         Rebinds a scheduled or waiting run to the current config of its job.
@@ -669,14 +676,18 @@ class Apsis:
         :raise RunError:
           The job's current config doesn't bind for `run`.
         """
-        fresh = Run(run.inst)
-        fresh.run_id = run.run_id
-        if META_KEY in run.meta:
-            fresh.meta[META_KEY] = run.meta[META_KEY]
+        meta = {META_KEY: run.meta[META_KEY]} if META_KEY in run.meta else {}
         try:
-            self.__bind(fresh, get_pins(run.conds))
+            return self.__bind_copy(run, get_pins(run.conds), meta)
         except Exception as exc:
             raise RunError(f"can't refresh {run.run_id}: {exc}") from exc
+
+    def __bind_copy(self, run: Run, pins: Mapping[Instance, str], meta: dict) -> Run:
+        """Returns a new run with the instance and ID of `run`, given `meta` and bound."""
+        fresh = Run(run.inst)
+        fresh.run_id = run.run_id
+        fresh.meta.update(meta)
+        self.__bind(fresh, pins)
         return fresh
 
     def __bind(self, run: Run, pins: Mapping[Instance, str]) -> None:
@@ -775,8 +786,7 @@ class Apsis:
         msg = f"scheduled as rerun of {run.run_id}"
         # a run that failed to bind has no record
         if changes is not None and META_KEY in new_run.meta:
-            env = changes["env"]
-            msg += f" with env {env['to']} instead of {env['from']}"
+            msg += describe_changes(changes)
         self.run_log.info(new_run, by_user(msg, user))
         return new_run
 

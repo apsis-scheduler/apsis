@@ -183,9 +183,10 @@ it Apsis doesn't know who is asking.
     job, and keep the pattern as tight as the env names allow.
 
 A new run of this kind runs its job's current command with the first word
-replaced by the path to the new env.  It keeps the change while it waits,
-through a jobs reload and a restart, and so do its automatic retries.  A plain
-rerun of the run goes back to the job's command.
+replaced by the path to the new env.  The current env name comes from that
+command, not from the run being rerun.  The new run keeps the change while it
+waits, through a jobs reload and a restart, and so do its automatic retries.  A
+plain rerun of it goes back to the job's command.
 
 If the job's command no longer starts with the word that was replaced, the change
 isn't applied.  A new run, such as a retry, then ends in error, and a waiting or

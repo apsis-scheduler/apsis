@@ -2,12 +2,14 @@
 Rerunning a run with a change to its command.
 """
 
+from collections.abc import Callable
 import copy
 import re
 
 from .exc import SchemaError
 from .lib.json import check_schema
 from .lib.py import get_cfg
+from .program.base import Program
 from .runs import Run, RunError
 
 # the run meta key of what a rerun changed
@@ -21,11 +23,11 @@ def _may_change(cfg: dict, user: str | None) -> bool:
     return isinstance(users, list) and user in users
 
 
-def _get_argv(run: Run) -> list[str]:
-    """Returns the command list of the program of `run`."""
-    argv = getattr(run.program, "argv", None)
+def _get_argv(run_id: str, program: Program) -> list[str]:
+    """Returns the command list of `program`, which is that of run `run_id`."""
+    argv = getattr(program, "argv", None)
     if not isinstance(argv, list) or len(argv) == 0:
-        raise RunError(f"{run.run_id} has no command list")
+        raise RunError(f"{run_id} has no command list")
     return argv
 
 
@@ -34,21 +36,26 @@ def _is_path_part(name: str) -> bool:
     return name not in {"", ".", ".."} and "/" not in name
 
 
-def _get_env(cfg: dict, run: Run) -> tuple[str, str, str]:
-    """Returns the env name in the command of `run`, the path template, and the name pattern."""
+def _get_env(cfg: dict, run_id: str, word: str) -> tuple[str, str, str]:
+    """Returns the env name in `word`, the path template, and the name pattern."""
     env = get_cfg(cfg, "rerun.changes.env", None) or {}
     template = env.get("path")
     if template is None:
         raise RunError("changing the env isn't configured")
-    word = _get_argv(run)[0]
     prefix, suffix = template.split("{env}")
     match = re.fullmatch(re.escape(prefix) + "(.*)" + re.escape(suffix), word, re.DOTALL)
     if match is None or not _is_path_part(match[1]):
-        raise RunError(f"command of {run.run_id} doesn't start with {template}: {word}")
+        raise RunError(f"command of {run_id} doesn't start with {template}: {word}")
     return match[1], template, env["pattern"]
 
 
-def check_changes(cfg: dict, run: Run, changes: object, user: str | None) -> dict:
+def check_changes(
+    cfg: dict,
+    run: Run,
+    changes: object,
+    user: str | None,
+    get_program: Callable[[Run], Program],
+) -> dict:
     """Returns the record of the `changes` that `user` requests for a rerun of `run`."""
     if not _may_change(cfg, user):
         raise PermissionError("not allowed to rerun with changes")
@@ -56,36 +63,41 @@ def check_changes(cfg: dict, run: Run, changes: object, user: str | None) -> dic
         raise SchemaError("changes must be an object")
     with check_schema(changes) as pop:
         name = pop("env")
-    old_name, template, pattern = _get_env(cfg, run)
+    word = _get_argv(run.run_id, get_program(run))[0]
+    old_name, template, pattern = _get_env(cfg, run.run_id, word)
     if not isinstance(name, str) or not re.fullmatch(pattern, name):
         raise RunError(f"env name {name!r} doesn't match {pattern}")
     if not _is_path_part(name):
         raise RunError(f"env name {name!r} isn't a single path part")
-    old_path = _get_argv(run)[0]
-    record = run.meta.get(META_KEY)
-    # if this run was itself changed, keep the word that change replaced
-    if record is not None:
-        old_path = record["env"]["from_path"]
     path = template.replace("{env}", name)
-    env = {"from": old_name, "to": name, "from_path": old_path, "path": path}
+    env = {"from": old_name, "to": name, "from_path": word, "path": path}
     return {"user": user, "env": env}
 
 
-def get_changeable(cfg: dict, run: Run, user: str | None) -> dict:
+def get_changeable(
+    cfg: dict, run: Run, user: str | None, get_program: Callable[[Run], Program]
+) -> dict:
     """Returns what `user` may change on a rerun of `run`, by kind of change."""
     if not _may_change(cfg, user):
         return {}
     try:
-        name, _, pattern = _get_env(cfg, run)
+        word = _get_argv(run.run_id, get_program(run))[0]
+        name, _, pattern = _get_env(cfg, run.run_id, word)
     except RunError:
         return {}
     return {"env": {"current": name, "pattern": pattern}}
 
 
+def describe_changes(changes: dict) -> str:
+    """Returns what `changes` do, to end a run log line."""
+    env = changes["env"]
+    return f" with env {env['to']} instead of {env['from']}"
+
+
 def apply_changes(run: Run, changes: dict | None) -> None:
     """Puts `changes`, if any, into the bound program of `run` and records them on it."""
     if changes is not None:
-        word, *rest = _get_argv(run)
+        word, *rest = _get_argv(run.run_id, run.program)
         env = changes["env"]
         if word != env["from_path"]:
             raise RunError(

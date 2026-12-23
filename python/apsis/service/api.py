@@ -529,7 +529,9 @@ async def run_rerun(request, run_id):
     changes = None
     if "changes" in body:
         try:
-            changes = check_changes(state.cfg, run, body.pop("changes"), request.ctx.user)
+            changes = check_changes(
+                state.cfg, run, body.pop("changes"), request.ctx.user, state.get_job_program
+            )
         except PermissionError as exc:
             return error(str(exc), 403)
         except (SchemaError, RunError) as exc:
@@ -572,7 +574,8 @@ async def run_rerun_changes(request: sanic.Request, run_id: str) -> sanic.HTTPRe
         _, run = apsis.run_store.get(run_id)
     except LookupError:
         return error(f"unknown run {run_id}", 404)
-    return response_json(get_changeable(apsis.cfg, run, request.ctx.user))
+    changeable = get_changeable(apsis.cfg, run, request.ctx.user, apsis.get_job_program)
+    return response_json(changeable)
 
 
 # PUT is probably right, but run actions currently are POST only.

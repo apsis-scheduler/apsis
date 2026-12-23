@@ -193,21 +193,40 @@ def test_rerun_after_job_moves_env(tmp_path: Path) -> None:
         dump_job(svc.jobs_dir, _job("build", program=_argv(new_word)))
         assert client.post("/api/control/reload_jobs").status_code == 200
 
-        # the job moved to the very env that's asked for
-        failed = _rerun(client, old, "new")
+        # the job's env is offered, not the one the run ran
+        res = client.get(f"/api/v1/runs/{old}/rerun_changes")
+        assert res.json()["env"]["current"] == "new"
+        moved = _rerun(client, old, "new")
 
-        run = svc.wait_run(failed)
-        assert run["state"] == "error"
-        assert run["meta"]["state_reason"] == (
-            f"job command of {failed} changed, it starts with {new_word} not {old_word}"
-        )
-        assert "rerun_changes" not in run["meta"]
+        run = svc.wait_run(moved)
+        assert run["state"] == "success"
+        env = {"from": "new", "to": "new", "from_path": new_word, "path": new_word}
+        assert run["meta"]["rerun_changes"]["env"] == env
 
-        # its own command is the job's, so it can be changed
-        again = _rerun(client, failed, "old")
+        again = _rerun(client, moved, "old")
 
         assert svc.wait_run(again)["state"] == "success"
         assert _output(client, again) == "old\n"
+
+
+def test_job_gone(tmp_path: Path) -> None:
+    jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
+    with _alice(jobs, _cfg(tmp_path)) as (svc, client):
+        run_id = _schedule(client, "build", LATER)
+        client.post(f"/api/v1/runs/{run_id}/skip")
+        (svc.jobs_dir / "build.yaml").unlink()
+        assert client.post("/api/control/reload_jobs").status_code == 200
+        url = f"/api/v1/runs/{run_id}"
+        body = {"changes": {"env": "new"}}
+
+        res = client.post(f"{url}/rerun", json=body)
+
+        assert res.status_code == 400, res.text
+        assert "can't bind the job" in res.json()["error"]
+        assert client.get(f"{url}/rerun_changes").json() == {}
+        # who may is checked before the job
+        res = client.post(f"{url}/rerun", json=body, headers={"X-Remote-User": "bob"})
+        assert res.status_code == 403
 
 
 def test_schedule_ignores_record(tmp_path: Path) -> None:
