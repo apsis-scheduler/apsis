@@ -23,7 +23,7 @@ div
         template(slot="row" slot-scope="{ row }")
           div.run-row
             Run(:run-id="row.key")
-            div.job
+            div.job.wrap-job
               JobWithArgs(:job-id="row.job_id" :args="row.run.args")
               span.also(v-if="row.others.length > 0") also waits on {{ row.others.join(', ') }}
             State.state(:state="row.run.state" name)
@@ -59,7 +59,7 @@ import store from '@/store'
 const POLL_INTERVAL = 3000
 
 const CHOICE_NAMES = {
-  'not-succeeded': 'failed and errored',
+  'not-succeeded': 'failed, errored or skipped',
   'always': 'all',
 }
 
@@ -272,6 +272,23 @@ export default {
 
   .state {
     width: 14ch;
+  }
+}
+
+// on a narrow screen the job goes on its own line under the run and its state
+@media (max-width: 600px) {
+  .run-row {
+    flex-wrap: wrap;
+    row-gap: 0;
+
+    .job {
+      flex-basis: 100%;
+      order: 1;
+    }
+
+    .state {
+      width: auto;
+    }
   }
 }
 </style>

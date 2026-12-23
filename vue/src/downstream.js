@@ -1,4 +1,6 @@
-import { difference, flatMap, groupBy, intersection, keyBy, sortBy, toPairs, union, uniq } from 'lodash'
+import {
+  difference, flatMap, groupBy, intersection, keyBy, sortBy, sumBy, toPairs, union, uniq,
+} from 'lodash'
 
 import { joinArgs } from '@/runs'
 
@@ -156,17 +158,39 @@ export function clickCheckbox(unticked, {keys, tick}) {
 }
 
 /**
- * Returns the instances to exclude from a rerun.
+ * Returns the instances to include in a rerun.
  *
  * @param {Object[]} instances
- * @param {string} choice
- * @param {Set<string>} ticked
+ * @param {Set<string>} ticked - from `getTicked`
  * @returns {{job_id: string, args: Object<string, string>}[]}
  */
-export function getExclude(instances, choice, ticked) {
+export function getInclude(instances, ticked) {
   return instances
-    .filter(i => i.choices[choice].included && !ticked.has(instanceKey(i)))
+    .filter(i => ticked.has(instanceKey(i)))
     .map(({job_id, args}) => ({job_id, args}))
+}
+
+/**
+ * Returns the number of ticked instances under each row, by row key.
+ *
+ * @param {{key: string, parent: string}[]} rows - from `getTreeRows`
+ * @param {Set<string>} ticked - from `getTicked`
+ * @returns {Object<string, number>}
+ */
+export function getTickedBelow(rows, ticked) {
+  const children = groupBy(rows, 'parent')
+  const below = {}
+  const count = key => {
+    if (!(key in below)) {
+      // set before going down, so that a loop of parents ends
+      below[key] = 0
+      below[key] = sumBy(children[key], child => count(child.key) + (ticked.has(child.key) ? 1 : 0))
+    }
+    return below[key]
+  }
+  for (const {key} of rows)
+    count(key)
+  return below
 }
 
 /**

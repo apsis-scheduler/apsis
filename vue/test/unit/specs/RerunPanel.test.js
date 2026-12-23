@@ -87,7 +87,7 @@ const INSTANCES = [
   instance('report/funding', 'error', [id('symbols/check'), id('options/inputs')]),
   instance('options/raw', 'error', [id('options/inputs')], IN, IN, {strategy: 'x'}),
   instance('options/raw', 'error', [id('options/inputs')], IN, IN, {strategy: 'y'}),
-  instance('books/transfers', 'error', [id('symbols/sweep')],
+  instance('books/transfers', 'skipped', [id('symbols/sweep')],
     out('needs-parent', id('symbols/sweep'))),
 ]
 
@@ -191,14 +191,15 @@ describe('rerun panel', () => {
   test('rerun downstream shows the choices, the counts and the tree', async () => {
     await open(tree())
     expect(downstreamBox().checked).toBe(false)
-    // every failed or errored instance, including those no choice reruns
-    expect(parts(find('.downstream'))).toBe('Rerun downstream 8 failed or errored downstream')
+    // every failed, errored or skipped instance, including those no choice reruns
+    expect(parts(find('.downstream')))
+      .toBe('Rerun downstream 8 failed, errored or skipped downstream')
     expect(find('fieldset')).toBe(null)
     expect(all('li')).toEqual([])
 
     await click(downstreamBox())
     expect(all('fieldset label').map(parts)).toEqual([
-      'Failed and errored rerun: not-succeeded 5 runs',
+      'Failed, errored or skipped rerun: not-succeeded 5 runs',
       'All rerun: always 6 runs',
     ])
     expect(radio('not-succeeded').checked).toBe(true)
@@ -214,7 +215,7 @@ describe('rerun panel', () => {
       '0 [ ]! loop/feed(date=2026-12-05) in a dependency cycle',
     ])
     expect(all('li .state .name').map(text)).toEqual(
-      ['error', 'error', 'error', 'error', 'failure', 'error', 'success', 'running', 'error'])
+      ['error', 'error', 'error', 'error', 'failure', 'skipped', 'success', 'running', 'error'])
     expect(find('.truncated')).toBe(null)
     expect(footer()).toEqual(['this run + 5 downstream', 'Rerun 6'])
   })
@@ -279,6 +280,19 @@ describe('rerun panel', () => {
     ])
   })
 
+  test('a closed row says how many rows under it will be rerun', async () => {
+    const counts = () => all('li').filter(li => li.querySelector('.to-rerun'))
+      .map(li => [text(li.querySelector('.instance a')), text(li.querySelector('.to-rerun'))])
+    await openDownstream()
+    // only the group starts closed, and it counts its own instances
+    expect(counts()).toEqual([['options/raw', '2 to rerun']])
+
+    await click(button('Collapse All'))
+    expect(counts()).toEqual([['options/inputs', '2 to rerun'], ['symbols/check', '1 to rerun']])
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    expect(counts()).toEqual([['options/inputs', '2 to rerun']])
+  })
+
   test('switching the choice sets the ticks back to what the server says', async () => {
     await openDownstream()
     await click(box('Rerun options/inputs(date=2026-12-05)'))
@@ -288,7 +302,7 @@ describe('rerun panel', () => {
     expect(footer()).toEqual(['this run + 6 downstream', 'Rerun 7'])
   })
 
-  test('sending excludes the unticked rows and shows a notice linking to the batch', async () => {
+  test('sending includes the ticked rows and shows a notice linking to the batch', async () => {
     await openDownstream()
     await click(box('Rerun symbols/check(date=2026-12-05)'))
     await click(box('Rerun 2 instances of options/raw'))
@@ -302,12 +316,7 @@ describe('rerun panel', () => {
     expect(sent.options.headers).toEqual({'Content-Type': 'application/json'})
     expect(JSON.parse(sent.options.body)).toEqual({
       downstream: 'always',
-      exclude: [
-        id('symbols/check'),
-        id('report/funding'),
-        id('options/raw', {strategy: 'x'}),
-        id('options/raw', {strategy: 'y'}),
-      ],
+      include: [id('options/inputs'), id('nightly/returns')],
       rerun_root: true,
     })
 
@@ -330,8 +339,17 @@ describe('rerun panel', () => {
     expect(footer()).toEqual(['5 downstream', 'Rerun 5'])
     await click(submit())
     const sent = take('/r1/rerun')
-    expect(JSON.parse(sent.options.body)).toEqual(
-      {downstream: 'not-succeeded', exclude: [], rerun_root: false})
+    expect(JSON.parse(sent.options.body)).toEqual({
+      downstream: 'not-succeeded',
+      include: [
+        id('options/inputs'),
+        id('symbols/check'),
+        id('report/funding'),
+        id('options/raw', {strategy: 'x'}),
+        id('options/raw', {strategy: 'y'}),
+      ],
+      rerun_root: false,
+    })
 
     sent.resolve(batch(1, [id('options/inputs')]))
     await flush()

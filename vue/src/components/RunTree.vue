@@ -3,10 +3,12 @@ div.tree
   div.controls
     label
       | Filter jobs:
-      SearchInput(v-model="filter")
+      //- the box itself only emits on enter or on leaving it
+      SearchInput(v-model="filter" @input.native="filter = $event.target.value")
     button(:disabled="filtering" @click="setAll(true)") Expand All
     button(:disabled="filtering" @click="setAll(false)") Collapse All
 
+  div.none(v-if="filtering && items.length === 0") No jobs match.
   ul
     li(
       v-for="item in items"
@@ -21,7 +23,7 @@ div.tree
         TriangleIcon(:direction="item.open ? 'down' : 'right'")
       span.toggle(v-else)
       div.content
-        slot(name="row" :row="item.row")
+        slot(name="row" :row="item.row" :open="item.open")
       span.below {{ item.open ? '' : item.below + ' below' }}
 
 </template>
@@ -165,6 +167,10 @@ li {
   &:hover {
     background-color: $global-hover-background;
   }
+}
+
+.none {
+  color: $global-light-color;
 }
 
 .toggle {

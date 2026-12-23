@@ -118,6 +118,23 @@ describe('RunTree', () => {
     expect(shown(vm)).toEqual([['a', 0, '2 below']])
   })
 
+  test('the filter applies while typing', async () => {
+    const vm = mount(ROWS)
+    const input = vm.$el.querySelector('label input')
+    input.value = 'report'
+    input.dispatchEvent(new Event('input', {bubbles: true}))
+    await Vue.nextTick()
+    expect(keys(vm)).toEqual(['a', 'b', 'd'])
+  })
+
+  test('a filter that matches nothing says so', async () => {
+    const vm = mount(ROWS)
+    const none = () => vm.$el.querySelector('.none')
+    expect(none()).toBe(null)
+    await filter(vm, 'zzz')
+    expect(none().textContent).toBe('No jobs match.')
+  })
+
   test('the job name filter shows matching rows with the rows above them', async () => {
     const vm = mount(ROWS)
     await click(vm, 'Collapse prices/load')

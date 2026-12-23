@@ -1,6 +1,6 @@
 import {
-  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getExclude, getReasons, getTicked,
-  getTreeRows, instanceKey, instanceName,
+  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getInclude, getReasons, getTicked,
+  getTickedBelow, getTreeRows, instanceKey, instanceName,
 } from '@/downstream'
 
 const IN = {included: true, reason: null, parent: null}
@@ -94,14 +94,20 @@ describe('downstream', () => {
     expect(clickCheckbox([], mixed)).toEqual([F])
   })
 
-  test('the excluded instances are those the server includes that are unticked', () => {
-    expect(getExclude(INSTANCES, 'not-succeeded', ticked([B, F]))).toEqual([
-      id('symbols/check'),
-      id('report/funding'),
-      id('report/totals'),
+  test('the included instances are those that are ticked', () => {
+    expect(getInclude(INSTANCES, ticked([B]))).toEqual([
+      id('options/inputs'),
       id('options/raw', {strategy: 'x'}),
       id('options/raw', {strategy: 'y'}),
     ])
+  })
+
+  test('ticked instances are counted under every row above them, past a loop', () => {
+    const rows = getTreeRows(INSTANCES)
+    const group = rows.find(row => row.members.length > 1).key
+    expect(getTickedBelow(rows, ticked([G]))).toMatchObject({[A]: 1, [B]: 2, [C]: 1, [group]: 1, [E]: 0})
+    const loop = [{key: 'x', parent: 'y'}, {key: 'y', parent: 'x'}]
+    expect(getTickedBelow(loop, new Set())).toEqual({x: 0, y: 0})
   })
 
   test('each instance that can not be ticked has its reason', () => {

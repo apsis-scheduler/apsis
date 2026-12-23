@@ -105,7 +105,7 @@ describe('rerun batch page', () => {
     ]))
 
     expect(text(find('.title'))).toBe('Rerun batch b41')
-    expect(header()).toBe('rerun of r100 with failed and errored, started 2026-12-22 18:12:00 by someone')
+    expect(header()).toBe('rerun of r100 with failed, errored or skipped, started 2026-12-22 18:12:00 by someone')
     expect(find('.subhead a').getAttribute('href')).toBe('/runs/r100')
     expect(all('.counts > span').map(text)).toEqual(['2 success', '1 failure', '1 skipped'])
     expect(find('.cancel')).toBe(null)

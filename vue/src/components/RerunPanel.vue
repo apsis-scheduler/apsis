@@ -5,7 +5,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
       h2#rerun-panel-title Rerun {{ run.run_id }}
       button.close(aria-label="Close" :disabled="sending" @click="close")
         CloseIcon
-    div.run.row-centered
+    div.run.row-centered.wrap-job
       JobWithArgs(:job-id="run.job_id" :args="run.args")
       State(:state="run.state" name)
 
@@ -24,7 +24,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
         label.check
           input(type="checkbox" v-model="downstream")
           | Rerun downstream
-        span.muted {{ failedCount }} failed or errored downstream
+        span.muted {{ failedCount }} failed, errored or skipped downstream
 
       template(v-if="downstream")
         fieldset(aria-label="Downstream runs to rerun")
@@ -38,7 +38,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
           | The tree is cut short and shows {{ tree.instances.length }} instances.
 
         RunTree(:rows="rows")
-          template(slot="row" slot-scope="{ row }")
+          template(slot="row" slot-scope="{ row, open }")
             div.tree-row
               input(
                 type="checkbox"
@@ -47,7 +47,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                 :aria-label="label(row)"
                 @change="click(row)"
               )
-              div.instance
+              div.instance.wrap-job
                 div(v-if="row.members.length === 1")
                   JobWithArgs(:job-id="row.job_id" :args="row.members[0].args")
                   div.muted.also(v-if="row.members[0].parents.length > 1")
@@ -57,7 +57,10 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                   Job(:job-id="row.job_id")
                   span.times x{{ row.members.length }}
                   div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
-              State.state(v-if="row.state" :state="row.state" name)
+              div.state
+                State(v-if="row.state" :state="row.state" name)
+                div.muted.to-rerun(v-if="!open && tickedBelow[row.key]")
+                  | {{ tickedBelow[row.key] }} to rerun
 
   div.footer
     div.error-message(v-if="error" role="alert") {{ error }}
@@ -76,13 +79,13 @@ import JobWithArgs from '@/components/JobWithArgs'
 import RunTree from '@/components/RunTree'
 import State from '@/components/State'
 import {
-  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getExclude, getReasons, getRowReasons,
-  getTicked, getTreeRows, instanceName,
+  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getInclude, getReasons, getRowReasons,
+  getTicked, getTickedBelow, getTreeRows, instanceName,
 } from '@/downstream'
 import { showNewRun } from '@/page'
 
 const CHOICES = [
-  {value: 'not-succeeded', name: 'Failed and errored'},
+  {value: 'not-succeeded', name: 'Failed, errored or skipped'},
   {value: 'always', name: 'All'},
 ]
 
@@ -166,6 +169,10 @@ export default {
       return getTicked(this.instances, this.choice, this.unticked, this.blocked)
     },
 
+    tickedBelow() {
+      return getTickedBelow(this.rows, this.ticked)
+    },
+
     checkboxes() {
       const checkboxes = {}
       for (const row of this.rows)
@@ -179,7 +186,7 @@ export default {
     },
 
     failedCount() {
-      return this.instances.filter(i => i.state === 'failure' || i.state === 'error').length
+      return this.instances.filter(i => ['failure', 'error', 'skipped'].includes(i.state)).length
     },
 
     downstreamCount() {
@@ -274,7 +281,7 @@ export default {
         options.headers = {'Content-Type': 'application/json'}
         options.body = JSON.stringify({
           downstream: this.choice,
-          exclude: getExclude(this.instances, this.choice, this.ticked),
+          include: getInclude(this.instances, this.ticked),
           rerun_root: this.rerunRoot,
         })
       }
@@ -413,11 +420,12 @@ h2 {
 
 fieldset {
   border: none;
+  min-width: 0;
   margin: 0 0 12px 0;
   padding: 0 0 0 3ch;
 
   .name {
-    width: 20ch;
+    width: 24ch;
   }
 
   .setting {
@@ -444,7 +452,6 @@ fieldset {
   .instance {
     flex: 1;
     min-width: 0;
-    overflow-wrap: break-word;
   }
 
   .times {
@@ -453,6 +460,19 @@ fieldset {
 
   .state {
     width: 12ch;
+  }
+}
+
+// on a narrow screen the state goes under the job
+@media (max-width: 600px) {
+  .tree-row {
+    flex-wrap: wrap;
+
+    .state {
+      box-sizing: border-box;
+      width: 100%;
+      padding-left: 3ch;
+    }
   }
 }
 
