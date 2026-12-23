@@ -4,6 +4,7 @@ Tests creating a rerun batch while other things happen.
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import ora
 import pytest
@@ -13,6 +14,7 @@ from apsis.apsis import Apsis
 from apsis.cmdline import THEME, print_rerun_batch
 from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.config import check
+from apsis.downstream import Tree, get_tree
 from apsis.jobs import InMemoryJobs, Jobs, jso_to_job
 from apsis.runs import Instance, Run
 from apsis.sqlite import SqliteDB
@@ -167,7 +169,7 @@ async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
     (new_b,) = _job_runs(apsis, "b") - {b.run_id}
     # already saved part way through, as a hard stop would leave it
     header = db.run_db.get(new_a).meta["rerun_batch"]
-    task.cancel()
+    await apsis.shut_down()
     with pytest.raises(asyncio.CancelledError):
         await task
 
@@ -180,6 +182,83 @@ async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
         "choice": "not-succeeded",
         "run_ids": [new_a, new_b],
     }
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_gets_the_whole_batch(tmp_path: Path) -> None:
+    apsis, db, olds = await _make_apsis(tmp_path)
+
+    task = asyncio.ensure_future(apsis.rerun_batch(olds[0], "not-succeeded"))
+    await _first_message(apsis, "a")
+    last = asyncio.ensure_future(_first_message(apsis, "c"))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(last, 5)
+
+    new_ids = []
+    for job_id, old in zip("abc", olds, strict=True):
+        (new_id,) = _job_runs(apsis, job_id) - {old.run_id}
+        new_ids.append(new_id)
+    assert db.run_db.get(new_ids[0]).meta["rerun_batch"]["run_ids"] == new_ids
+    # skipping the waiting runs leaves nothing running
+    for run in apsis.run_store.query(state=State.waiting)[1]:
+        await apsis.skip(run)
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_batch_creation_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, cancel: bool
+) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    started, failing = asyncio.Event(), asyncio.Event()
+
+    async def rerun(*args: object, **kwargs: object) -> Run:
+        started.set()
+        await failing.wait()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(apsis, "rerun", rerun)
+    task = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded"))
+    await started.wait()
+    if cancel:
+        task.cancel()
+    failing.set()
+
+    with pytest.raises(asyncio.CancelledError if cancel else OSError):
+        await task
+    if cancel:
+        # the error has no caller to go to
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert "disk full" in caplog.text
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_batch_waits_for_a_tree_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apsis, _, (a, b, c) = await _make_apsis(tmp_path)
+    release = asyncio.Event()
+
+    async def build(*args: Any) -> Tree:
+        # builds for other runs than a hold their turn until released
+        if args[-1] is not a:
+            await release.wait()
+        return await get_tree(*args)
+
+    monkeypatch.setattr("apsis.apsis.get_tree", build)
+    held = [asyncio.ensure_future(apsis.get_downstream_tree(r)) for r in (b, c)]
+    task = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded"))
+    await asyncio.sleep(0.1)
+    assert _job_runs(apsis, "a") == {a.run_id}
+
+    release.set()
+    assert len((await task).run_ids) == 3
+    await asyncio.gather(*held)
     await apsis.shut_down()
 
 

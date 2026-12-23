@@ -93,6 +93,8 @@ response = {
   newest run.  A run the scheduler has only scheduled doesn't count as the
   newest run here.
 - The request fails if it would create no runs.
+- Once Apsis starts creating the runs, it goes on creating them if the client
+  disconnects.  Shutting Apsis down stops it part way.
 
 Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
 first run's also has `user`, `time`, the `run_id` asked about, the `choice`, and

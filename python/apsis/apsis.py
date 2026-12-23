@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from functools import partial
 import gc
 import itertools
@@ -18,6 +18,7 @@ from .cond.dependency import Dependency, PinnedDependency, pin
 from .downstream import (
     MAX_TREE_BUILDS,
     Batch,
+    Node,
     Tree,
     get_creation_order,
     get_left_out,
@@ -92,6 +93,8 @@ class Apsis:
         self.__stopping_tasks = TaskGroup(log)
         # One task for each running action.
         self.__action_tasks = TaskGroup(log)
+        # one task for each rerun batch being created
+        self.__batch_tasks = TaskGroup(log)
         # Running program instances, keyed by run_id. Not persisted to DB.
         self._running_programs = {}
         # limits the downstream trees being built at once
@@ -781,7 +784,7 @@ class Apsis:
         :raise RunError:
           No runs were created.
         """
-        tree = await get_tree(self.run_store, self.jobs, self.cfg, run)
+        tree = await self.get_downstream_tree(run)
         root, *downstream = tree.nodes
         excluded = set() if include is None else {n.inst for n in downstream} - include
         left_out = get_left_out(tree.nodes, choice, excluded)
@@ -794,6 +797,29 @@ class Apsis:
 
         # named but left out or not in the tree
         batch = Batch(changed=sorted((include or set()) - insts))
+        # a task of its own, which carries on if the caller is cancelled
+        task = self.__batch_tasks.add(
+            f"rerun batch of {run.run_id} {id(batch)}",
+            self.__create_batch(batch, run, choice, root, order, insts, judged, user),
+        )
+        await asyncio.shield(task)
+
+        if not batch.run_ids:
+            raise RunError(f"nothing to rerun downstream of {run.run_id}")
+        return batch
+
+    async def __create_batch(
+        self,
+        batch: Batch,
+        run: Run,
+        choice: str,
+        root: Node,
+        order: Sequence[Node],
+        insts: Set[Instance],
+        judged: Mapping[Instance, str],
+        user: str | None,
+    ) -> None:
+        """Creates the runs of `batch` for the nodes in `order`, adding to it as it goes."""
         header = {}
         created = {}
         try:
@@ -866,10 +892,6 @@ class Apsis:
                 for inst in batch.changed:
                     self.run_log.info(first, f"not rerunning {inst}, it can't be rerun now")
 
-        if not batch.run_ids:
-            raise RunError(f"nothing to rerun downstream of {run.run_id}")
-        return batch
-
     async def stop_run(self, run, *, user: str | None = None):
         """
         Transitions `run` to stopping, and requests its program to stop in a
@@ -929,6 +951,8 @@ class Apsis:
     async def shut_down(self):
         log.info("shutting down Apsis")
         gc.disable()
+        # batches go first so they create no more runs
+        await self.__batch_tasks.cancel_all()
         await self.__action_tasks.cancel_all()
         await self.__wait_tasks.cancel_all()
         await self.__run_tasks.cancel_all()
