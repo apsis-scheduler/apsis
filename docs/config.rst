@@ -34,6 +34,11 @@ config file.
         window_before: 3 days   # duration
         window_after: 7 days    # duration
         max_runs: 500
+      changes:
+        users: []               # who may rerun with changes
+        # env:
+        #   path: /opt/envs/{env}/bin/run
+        #   pattern: '[0-9]{8}'
 
     schedule:
       since: null               # now, or YYYY-MM-DDTHH:MM:SSZ
@@ -102,6 +107,8 @@ or rerun, and queued and running jobs continue normally.  Registered jobs are
 unaffected.
 
 
+.. _proxy-auth:
+
 Proxy auth
 ----------
 
@@ -140,6 +147,49 @@ durations, which default to three days and seven days.
 
 ``rerun.downstream.max_runs`` is the most instances the tree lists below the run,
 and defaults to 500.  A larger tree is cut short and says so.
+
+
+Rerun with changes
+^^^^^^^^^^^^^^^^^^
+
+A user listed in ``rerun.changes.users`` can rerun a run on a different env, such
+as another released build of the code it runs.  This is off by default.
+
+.. code:: yaml
+
+    rerun:
+      changes:
+        users: [alice]
+        env:
+          path: /opt/envs/{env}/bin/run
+          pattern: '[0-9]{8}'
+
+``rerun.changes.env.path`` is the first word of the commands whose env can be
+changed, with ``{env}`` exactly once where the env name goes.  It has to match
+that whole word, and the env name has to be a single part of the path.
+``rerun.changes.env.pattern`` is a regular expression that a new env name must
+match in full.  Give both or neither.  Apsis doesn't check that the new command
+exists before running it.
+
+``rerun.changes.users`` is a list of user names as ``apsis`` logs them, lowercase
+and without a realm.  Changes need :ref:`proxy auth <proxy-auth>`, since without
+it Apsis doesn't know who is asking.
+
+.. warning::
+
+    An allowed user can run any job whose command matches the path on any env
+    name that matches the pattern, including an old or unreviewed one, with the
+    job's user and permissions.  Allow only people who may do that for every such
+    job, and keep the pattern as tight as the env names allow.
+
+A new run of this kind runs its job's current command with the first word
+replaced by the path to the new env.  It keeps the change while it waits,
+through a jobs reload and a restart, and so do its automatic retries.  A plain
+rerun of the run goes back to the job's command.
+
+If the job's command no longer starts with the word that was replaced, the change
+isn't applied.  A new run, such as a retry, then ends in error, and a waiting or
+scheduled run keeps the command it had.
 
 
 Schedule

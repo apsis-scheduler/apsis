@@ -1,6 +1,11 @@
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
+import rich.prompt
 
 import apsis.cli
+import apsis.service.client
 from apsis.downstream import Node, Tree
 from apsis.runs import Instance, Run
 from apsis.service.client import Client
@@ -31,6 +36,14 @@ def test_runs_rejects_limit_below_one(monkeypatch, capsys, limit):
         (
             ["r1", "--downstream", "always", "--dry-run", "--downstream-only"],
             "--dry-run can't be used with --yes or --downstream-only",
+        ),
+        (
+            ["r1", "--downstream", "always", "--dry-run", "--env", "new"],
+            "--env can't be used with --dry-run",
+        ),
+        (
+            ["r1", "--downstream", "always", "--downstream-only", "--yes", "--env", "new"],
+            "--env can't be used with --dry-run or --downstream-only",
         ),
     ],
 )
@@ -75,3 +88,49 @@ def test_rerun_downstream_sends_shown_instances(monkeypatch: pytest.MonkeyPatch)
     apsis.cli.main()
 
     assert sent == [[{"job_id": "load", "args": {"date": "2026-01-02"}}]]
+
+
+def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Answers requests for a run with nothing downstream and returns the bodies posted."""
+    sent = []
+    root = {"job_id": "build", "args": {}, "run_ids": ["r1"], "parents": []}
+    tree = {
+        "root": root | {"state": "success", "state_reason": None},
+        "instances": [],
+        "counts": {"not-succeeded": 0, "always": 0},
+        "truncated": False,
+    }
+    reply = {"runs": {"r2": {}}, "rerun_batch": {"id": "b2", "run_ids": ["r2"], "changed": []}}
+
+    def request(method: str, _url: str, **kw: Any) -> SimpleNamespace:
+        if method == "POST":
+            sent.append(kw["json"])
+        jso = tree if method == "GET" else reply
+        return SimpleNamespace(status_code=200, json=lambda: jso)
+
+    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(apsis.service.client.requests, "request", request)
+    return sent
+
+
+@pytest.mark.parametrize("flags", [[], ["--downstream", "always", "--yes"]])
+def test_rerun_env(monkeypatch: pytest.MonkeyPatch, flags: list[str]) -> None:
+    sent = _fake_api(monkeypatch)
+    argv = ["apsis", "rerun", "r1", "--env", "new", "--format", "json", *flags]
+    monkeypatch.setattr("sys.argv", argv)
+    apsis.cli.main()
+    (body,) = sent
+    assert body["changes"] == {"env": "new"}
+
+
+def test_rerun_env_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _fake_api(monkeypatch)
+    asked = []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda q, **_: asked.append(q))
+    argv = ["apsis", "rerun", "r1", "--downstream", "always", "--env", "new[/]"]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit):
+        apsis.cli.main()
+    assert asked == ["rerun the run on env new\\[/] and 0 downstream instances?"]
+    assert sent == []

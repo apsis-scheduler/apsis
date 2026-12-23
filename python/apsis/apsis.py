@@ -37,6 +37,7 @@ from .lib.sys import to_signal
 from .output import OutputStore
 from .program.base import _InternalProgram
 from .program.base import Output, OutputMetadata
+from .rerun_changes import META_KEY, apply_changes
 from . import runs
 from .run_log import RunLog
 from .run_snapshot import snapshot_run
@@ -670,6 +671,8 @@ class Apsis:
         """
         fresh = Run(run.inst)
         fresh.run_id = run.run_id
+        if META_KEY in run.meta:
+            fresh.meta[META_KEY] = run.meta[META_KEY]
         try:
             self.__bind(fresh, get_pins(run.conds))
         except Exception as exc:
@@ -679,13 +682,15 @@ class Apsis:
     def __bind(self, run: Run, pins: Mapping[Instance, str]) -> None:
         """
         Binds `run` to the current config of its job, pins its dependencies on
-        the instances in `pins`, and attaches the job's labels.
+        the instances in `pins`, attaches the job's labels, and applies the
+        changes it records.
         """
         job = self.jobs.get_job(run.inst.job_id)
         validate_args(run, job.params)
         bind(run, job, self.jobs)
         run.conds = pin(run.conds, pins)
         run.meta["job"] = {"labels": job.meta.get("labels", [])}
+        apply_changes(run)
 
     async def __cancel_wait(self, run: Run, operation: str) -> None:
         """
@@ -743,6 +748,7 @@ class Apsis:
         meta: dict | None = None,
         user: str | None = None,
         pins: Mapping[Instance, str] | None = None,
+        changes: dict | None = None,
     ) -> Run:
         """
         Creates a rerun of `run`.
@@ -754,13 +760,21 @@ class Apsis:
           Initial metadata for the rerun.
         :param pins:
           Run ID to wait on for each upstream instance to pin.
+        :param changes:
+          If not none, record from `check_changes` of what to change.
         """
         # Create the new run.
         log.info(f"rerun: {run.run_id} at {time or 'now'}")
+        if changes is not None:
+            meta = (meta or {}) | {META_KEY: changes}
         new_run = await self.schedule(
             time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user, pins=pins
         )
-        self.run_log.info(new_run, by_user(f"scheduled as rerun of {run.run_id}", user))
+        msg = f"scheduled as rerun of {run.run_id}"
+        if changes is not None:
+            env = changes["env"]
+            msg += f" with env {env['to']} instead of {env['from']}"
+        self.run_log.info(new_run, by_user(msg, user))
         return new_run
 
     async def rerun_batch(
@@ -771,6 +785,7 @@ class Apsis:
         include: Set[Instance] | None = None,
         rerun_root: bool = True,
         user: str | None = None,
+        changes: dict | None = None,
     ) -> Batch:
         """
         Reruns `run` and the downstream instances a `choice` rerun includes,
@@ -780,6 +795,8 @@ class Apsis:
           The only downstream instances that may be rerun, or `None` for all.
         :param rerun_root:
           If false, rerun only the downstream instances.
+        :param changes:
+          If not none, record from `check_changes` of what to change on `run` only.
         :raise RunError:
           No runs were created.
         """
@@ -799,7 +816,7 @@ class Apsis:
         # a task of its own, which carries on if the caller is cancelled
         task = self.__batch_tasks.add(
             f"rerun batch of {run.run_id} {id(batch)}",
-            self.__create_batch(batch, run, choice, root, order, insts, judged, user),
+            self.__create_batch(batch, run, choice, root, order, insts, judged, user, changes),
         )
         await asyncio.shield(task)
 
@@ -817,6 +834,7 @@ class Apsis:
         insts: Set[Instance],
         judged: Mapping[Instance, str],
         user: str | None,
+        changes: dict | None,
     ) -> None:
         """Creates the runs of `batch` for the nodes in `order`, adding to it as it goes."""
         created = {}
@@ -847,7 +865,13 @@ class Apsis:
                         continue
 
                 meta = {"rerun_batch": {"id": batch.batch_id}} if batch.run_ids else {}
-                new_run = await self.rerun(prior, meta=meta, user=user, pins=created)
+                new_run = await self.rerun(
+                    prior,
+                    meta=meta,
+                    user=user,
+                    pins=created,
+                    changes=changes if node is root else None,
+                )
                 batch.run_ids.append(new_run.run_id)
                 header = None
                 if batch.batch_id is None:

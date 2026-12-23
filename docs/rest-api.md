@@ -106,6 +106,42 @@ accepts.
 reruns it, sending as `include` the instances the printed tree includes.
 `--yes` skips the question, and `--downstream-only` leaves RUN-ID out.
 
+### Rerun a run with changes
+
+A user in `rerun.changes.users` can rerun a run on a different env:
+```
+POST /api/v1/runs/RUN-ID/rerun
+request = {"changes": {"env": "NAME"}}
+```
+
+- The new run runs its job's current command with the first word replaced by
+  `rerun.changes.env.path` for `NAME`.  Its `rerun_changes` metadata is
+  `{"user": "USER", "env": {"from": "OLD-NAME", "to": "NAME", "from_path":
+  "OLD-FIRST-WORD", "path": "NEW-FIRST-WORD"}}`, and its log names the user and
+  both envs.
+- `from_path` is the word that is replaced.  If RUN-ID was itself changed, it is
+  the word replaced then.  The new run ends in error if its job's command no
+  longer starts with it.
+- `changes` may be sent with `downstream`, in which case it applies to RUN-ID
+  and never to the downstream runs.  `rerun_root` must not be false.
+- A user who may not rerun with changes is a 403.
+- It is a 400 if the env change isn't configured, `NAME` doesn't match
+  `rerun.changes.env.pattern` or isn't a single part of a path, the program of
+  RUN-ID has no command list, or the first word of its command doesn't match
+  `rerun.changes.env.path`.  So is any other key in `changes`, and without
+  `downstream`, any key in the request besides `changes` and `rerun_root`.
+
+`apsis rerun RUN-ID --env NAME` does the same, and works with `--downstream`,
+but not with `--dry-run` or `--downstream-only`.
+
+To find what you may change on a rerun of a run:
+```
+GET /api/v1/runs/RUN-ID/rerun_changes
+response = {"env": {"current": "OLD-NAME", "pattern": "PATTERN"}}
+```
+
+The response is `{}` if you may change nothing for this run.
+
 ### Read a rerun batch
 
 To read a rerun batch:
