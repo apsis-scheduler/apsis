@@ -109,8 +109,10 @@ export default {
   props: {
     // the run to rerun
     run: {type: Object, required: true},
-    // opens ready to rerun what didn't succeed
+    // opens with rerun downstream ticked
     rerunFailed: Boolean,
+    // whether rerun this run starts ticked
+    tickRoot: {type: Boolean, default: true},
   },
 
   components: {
@@ -140,7 +142,7 @@ export default {
       CHOICES,
       // null until read, undefined if the read failed
       tree: null,
-      rerunRoot: !this.rerunFailed,
+      rerunRoot: this.tickRoot,
       downstream: this.rerunFailed,
       choice: CHOICES[0].value,
       // keys of the instances the user unticked
@@ -265,11 +267,8 @@ export default {
       fetch(url, {signal: this.abort.signal})
         .then(async (response) => {
           const tree = response.ok ? Object.freeze(await response.json()) : undefined
-          if (this.closed)
-            return
-          this.tree = tree
-          if (this.rerunFailed && tree && tree.root.state !== 'success')
-            this.rerunRoot = true
+          if (!this.closed)
+            this.tree = tree
         })
         .catch(() => {
           if (!this.closed)

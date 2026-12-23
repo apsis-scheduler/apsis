@@ -363,46 +363,51 @@ describe('rerun batch page', () => {
     expect(find('.rerun-failed')).toBe(null)
   })
 
-  for (const [how, state, rerunRoot, submit] of [
-    ['succeeded', 'success', false, 'Rerun 1'],
-    ['failed', 'failure', true, 'Rerun 2'],
+  test('the last run of each instance decides whether rerun failed shows', async () => {
+    // fixed by its retry
+    await respond(batch([run('r101', 'prices/load', 'failure'), run('r102', 'prices/load', 'success')]))
+    expect(find('.rerun-failed')).toBe(null)
+
+    await go('/batches/b42')
+    await respond(batch(
+      [run('r101', 'prices/load', 'success'), run('r102', 'prices/load', 'failure')], {id: 'b42'}))
+    expect(find('.rerun-failed')).not.toBe(null)
+  })
+
+  for (const [how, earlier, state, rerunRoot, submit] of [
+    ['failed', 'success', 'failure', true, 'Rerun 2'],
+    ['succeeded', 'failure', 'success', false, 'Rerun 1'],
   ])
-    test(`rerun failed opens the panel on a start run that ${how}`, async () => {
-      await respond(batch(FINISHED))
+    test(`rerun failed opens on the batch's own run of a start instance that ${how}`, async () => {
+      await respond(batch([
+        run('r101', ROOT.job_id, earlier),
+        run('r102', ROOT.job_id, state),
+        run('r103', 'prices/load', 'failure'),
+      ]))
       await click('.rerun-failed', 'Rerun failed')
       expect(urls()).toEqual([START_URL])
-      await respond(startRun(state))
-      expect(urls()).toEqual([START_URL + '/downstream'])
-      await respond(downstream(state))
+      await respond(startRun('success'))
+      expect(urls()).toEqual(['http://localhost/api/v1/runs/r102/downstream'])
+      await respond(downstream('success'))
 
-      expect(text(find('#rerun-panel-title'))).toBe('Rerun r100')
+      expect(text(find('#rerun-panel-title'))).toBe('Rerun r102')
       expect(find('.downstream input').checked).toBe(true)
       expect(find('input[value="not-succeeded"]').checked).toBe(true)
       expect(find('input.root').checked).toBe(rerunRoot)
       expect(text(find('.submit'))).toBe(submit)
-
-      // the user's own tick stays
-      find('input.root').click()
-      await flush()
-      expect(find('input.root').checked).toBe(!rerunRoot)
 
       // the panel doesn't start the batch reads again
       await advance(10000)
       expect(urls()).toEqual([])
     })
 
-  test('without the tree the start run is left for the user to tick', async () => {
-    await respond(batch(FINISHED))
-    await click('.rerun-failed', 'Rerun failed')
-    await respond(startRun('failure'))
-    const state = () => [find('input.root').checked, find('.submit').disabled]
-    expect(state()).toEqual([false, true])
-    await respond(failed(500))
-    expect(state()).toEqual([false, true])
+  test('a batch without the start instance opens on the start run, unticked', async () => {
+    const otherArgs = {...run('r101', ROOT.job_id, 'failure'), args: {date: '2026-12-04'}}
+    await respond(batch([otherArgs, run('r102', 'prices/load', 'failure')]))
+    await openPanel('failure')
 
-    find('input.root').click()
-    await flush()
-    expect(state()).toEqual([true, false])
+    expect(text(find('#rerun-panel-title'))).toBe('Rerun r100')
+    expect(find('input.root').checked).toBe(false)
   })
 
   test('escape in the filter box of the page leaves the panel open', async () => {

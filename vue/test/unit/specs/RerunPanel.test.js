@@ -190,11 +190,6 @@ describe('rerun panel', () => {
     expect(find('.notice')).toBe(null)
   })
 
-  test('from the run page this run stays ticked when it succeeded', async () => {
-    await open(tree({root: {...ROOT, state: 'success', rerun: 'not-succeeded'}}))
-    expect(rootBox().checked).toBe(true)
-  })
-
   test('rerun downstream shows the choices, the counts and the tree', async () => {
     await open(tree())
     expect(downstreamBox().checked).toBe(false)

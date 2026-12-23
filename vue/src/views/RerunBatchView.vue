@@ -44,6 +44,7 @@ div
     v-if="rerunRun"
     :run="rerunRun"
     rerun-failed
+    :tick-root="startFailed"
     @sent="showBatch"
     @close="rerunRun = null"
   )
@@ -62,6 +63,7 @@ import Run from '@/components/Run'
 import RunTree from '@/components/RunTree'
 import State from '@/components/State'
 import Timestamp from '@/components/Timestamp'
+import { instanceKey } from '@/downstream'
 import { setTitle } from '@/page'
 import { isComplete, sortStates } from '@/runs'
 import store from '@/store'
@@ -115,9 +117,20 @@ export default {
       return this.batch.runs.some(run => run.state === 'scheduled' || run.state === 'waiting')
     },
 
-    // true once every run has finished and some didn't succeed
+    // the last run of each instance, since a retry comes after its original
+    lastRuns() {
+      return new Map(this.batch.runs.map(run => [instanceKey(run), run]))
+    },
+
+    // true once every run has finished and some instance didn't succeed
     canRerunFailed() {
-      return !this.unfinished && this.batch.runs.some(run => run.state !== 'success')
+      return !this.unfinished && Array.from(this.lastRuns.values()).some(run => run.state !== 'success')
+    },
+
+    // true if the batch ran the instance of the panel's run and it didn't succeed
+    startFailed() {
+      const run = this.lastRuns.get(instanceKey(this.rerunRun))
+      return run !== undefined && run.state !== 'success'
     },
 
     // tree rows, each under the first run in the batch that its run is pinned to
@@ -228,7 +241,7 @@ export default {
     },
 
     /**
-     * Reads the run the batch was started from and opens the rerun panel on it.
+     * Opens the rerun panel on the instance of the run the batch was started from.
      *
      * @returns {void}
      */
@@ -244,8 +257,11 @@ export default {
           const reply = response.ok ? await response.json() : await response.text()
           if (poll !== this.poll)
             return
-          if (response.ok)
-            this.rerunRun = Object.freeze(reply.runs[run_id])
+          if (response.ok) {
+            const start = reply.runs[run_id]
+            // the tree of the batch's own run takes in the runs of the batch
+            this.rerunRun = Object.freeze(this.lastRuns.get(instanceKey(start)) || start)
+          }
           else
             store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + reply)
         })
