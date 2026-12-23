@@ -39,6 +39,7 @@ config file.
         # env:
         #   path: /opt/envs/{env}/bin/run
         #   pattern: '[0-9]{8}'
+        command: false          # whether they may edit the command
 
     schedule:
       since: null               # now, or YYYY-MM-DDTHH:MM:SSZ
@@ -183,14 +184,45 @@ it Apsis doesn't know who is asking.
     job, and keep the pattern as tight as the env names allow.
 
 A new run of this kind runs its job's current command with the first word
-replaced by the path to the new env.  The current env name comes from that
-command, not from the run being rerun.  The new run keeps the change while it
-waits, through a jobs reload and a restart, and so do its automatic retries.  A
-plain rerun of it goes back to the job's command.
+replaced by the path to the new env.  The env name and the command that can be
+changed come from that command, not from the run being rerun.  The new run keeps
+the change while it waits, through a jobs reload and a restart, and so do its
+automatic retries.  A plain rerun of it goes back to the job's command.
 
-If the job's command no longer starts with the word that was replaced, the change
-isn't applied.  A new run, such as a retry, then ends in error, and a waiting or
-scheduled run keeps the command it had.
+If the job's command no longer starts with the word that was replaced, an env
+change isn't applied.  A new run, such as a retry, then ends in error, and a
+waiting or scheduled run keeps the command it had.
+
+With ``rerun.changes.command: true``, the listed users can also rerun a run with
+its command edited.  It is off unless the value is ``true``.
+
+.. code:: yaml
+
+    rerun:
+      changes:
+        users: [alice]
+        command: true
+
+.. warning::
+
+    This lets the listed users run any command as the job's user, on the job's
+    agent.  Neither the job nor ``rerun.changes.env`` limits what the command
+    may be.  List only people who may do that for every job that has a command
+    list.  A changed run that succeeds counts as a success of its job instance,
+    so runs that depend on it go ahead and its actions fire.
+
+The command is edited as one string and split into words the way a shell splits
+them, but no shell runs it, so ``$HOME``, ``;``, ``|``, and ``>`` are plain text.
+Templates such as ``{{ date }}`` aren't expanded either.  A newline separates
+words like a space unless it is quoted, and a backslash before a newline keeps
+the newline in the word rather than continuing the line.
+
+The edited command replaces the job's whole command list.  Everything else about
+the run is the job's.  The change is kept and dropped as an env change is, except
+that it holds even if the job's command has changed since it was edited.  An env
+change sent with it applies to the first word of the edited command, which has to
+match ``rerun.changes.env.path``.  Turning ``rerun.changes.command`` off stops
+new edits, but runs that have one, and their retries, keep it.
 
 
 Schedule

@@ -19,6 +19,7 @@ import apsis.downstream
 import apsis.jobs
 import apsis.lib.argparse
 import apsis.lib.itr
+from apsis.lib.json import nkey
 import apsis.lib.logging
 from apsis.states import State
 import apsis.service.client
@@ -211,14 +212,17 @@ def main():
     # --- command: rerun ----------------------------------------------
 
     def cmd_rerun(client, args):
-        changes = None if args.env is None else {"env": args.env}
+        changes = nkey("env", args.env) | nkey("command", args.command) or None
+        if args.command is not None and len(args.run_id) > 1:
+            parser.error("--command takes one RUN-ID")
         if args.downstream is not None:
             if len(args.run_id) > 1:
                 parser.error("--downstream takes one RUN-ID")
             if args.dry_run and (args.yes or args.downstream_only):
                 parser.error("--dry-run can't be used with --yes or --downstream-only")
-            if args.env is not None and (args.dry_run or args.downstream_only):
-                parser.error("--env can't be used with --dry-run or --downstream-only")
+            for flag in ("env", "command"):
+                if getattr(args, flag) is not None and (args.dry_run or args.downstream_only):
+                    parser.error(f"--{flag} can't be used with --dry-run or --downstream-only")
             if not (args.dry_run or args.yes or sys.stdin.isatty()):
                 parser.error("--downstream needs --yes when not on a terminal")
             (run_id,) = args.run_id
@@ -235,7 +239,8 @@ def main():
             apsis.cmdline.print_downstream(tree, args.downstream, tree_con)
             if not args.yes:
                 on_env = "" if args.env is None else f" on env {rich.markup.escape(args.env)}"
-                root = "" if args.downstream_only else f"the run{on_env} and "
+                edited = "" if args.command is None else " with its command edited"
+                root = "" if args.downstream_only else f"the run{on_env}{edited} and "
                 count = tree["counts"][args.downstream]
                 confirm(f"rerun {root}{count} downstream instances?", tree_con)
             # nothing downstream that the printed tree left out gets rerun
@@ -287,6 +292,7 @@ def main():
     )
     cmd.add_argument("--yes", action="store_true", help="don't ask before rerunning downstream")
     cmd.add_argument("--env", metavar="NAME", help="rerun RUN-ID on env NAME")
+    cmd.add_argument("--command", metavar="STRING", help="rerun RUN-ID with STRING as its command")
     add_dump_format_option(cmd)
 
     # --- command: run ------------------------------------------------

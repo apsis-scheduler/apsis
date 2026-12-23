@@ -99,6 +99,8 @@ def check(cfg, base_path: Path):
         isinstance(users, list) and all(isinstance(u, str) for u in users)
     ):
         raise ValueError("rerun.changes.users must be a list of strings")
+    if not isinstance(changes.get("command", False), bool):
+        raise ValueError("rerun.changes.command must be a boolean")
     env = changes.get("env") or {}
     if not isinstance(env, dict):
         raise ValueError("rerun.changes.env must be a mapping")

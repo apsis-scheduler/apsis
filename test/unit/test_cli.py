@@ -45,6 +45,15 @@ def test_runs_rejects_limit_below_one(monkeypatch, capsys, limit):
             ["r1", "--downstream", "always", "--downstream-only", "--yes", "--env", "new"],
             "--env can't be used with --dry-run or --downstream-only",
         ),
+        (
+            ["r1", "--downstream", "always", "--dry-run", "--command", "x"],
+            "--command can't be used with --dry-run",
+        ),
+        (
+            ["r1", "--downstream", "always", "--downstream-only", "--yes", "--command", "x"],
+            "--command can't be used with --dry-run or --downstream-only",
+        ),
+        (["r1", "r2", "--command", "x"], "--command takes one RUN-ID"),
     ],
 )
 def test_rerun_downstream_refused(
@@ -123,14 +132,33 @@ def test_rerun_env(monkeypatch: pytest.MonkeyPatch, flags: list[str]) -> None:
     assert body["changes"] == {"env": "new"}
 
 
-def test_rerun_env_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("flags", [[], ["--downstream", "always", "--yes"]])
+def test_rerun_command(monkeypatch: pytest.MonkeyPatch, flags: list[str]) -> None:
+    sent = _fake_api(monkeypatch)
+    argv = ["apsis", "rerun", "r1", "--command", "echo 'a b'", "--format", "json", *flags]
+    monkeypatch.setattr("sys.argv", argv)
+    apsis.cli.main()
+    (body,) = sent
+    assert body["changes"] == {"command": "echo 'a b'"}
+
+
+@pytest.mark.parametrize(
+    "options, described",
+    [
+        (["--env", "new[/]"], "on env new\\[/]"),
+        (["--command", "x"], "with its command edited"),
+    ],
+)
+def test_rerun_change_confirm(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], described: str
+) -> None:
     sent = _fake_api(monkeypatch)
     asked = []
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda q, **_: asked.append(q))
-    argv = ["apsis", "rerun", "r1", "--downstream", "always", "--env", "new[/]"]
+    argv = ["apsis", "rerun", "r1", "--downstream", "always", *options]
     monkeypatch.setattr("sys.argv", argv)
     with pytest.raises(SystemExit):
         apsis.cli.main()
-    assert asked == ["rerun the run on env new\\[/] and 0 downstream instances?"]
+    assert asked == [f"rerun the run {described} and 0 downstream instances?"]
     assert sent == []

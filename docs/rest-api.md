@@ -120,9 +120,10 @@ request = {"changes": {"env": "NAME"}}
   "OLD-FIRST-WORD", "path": "NEW-FIRST-WORD"}}`, and its log names the user and
   both envs.
 - `OLD-NAME` and `from_path` come from the first word of the command the job now
-  has for the instance of RUN-ID.  RUN-ID's own command and changes don't count.
-  The new run ends in error if the job's command no longer starts with
-  `from_path` when it is created, and then has no `rerun_changes` metadata.
+  has for the instance of RUN-ID, or of `command` if sent.  RUN-ID's own command
+  and changes don't count.  Without `command`, the new run ends in error if the
+  job's command no longer starts with `from_path` when it is created, and then
+  has no `rerun_changes` metadata.
 - `changes` may be sent with `downstream`, in which case it applies to RUN-ID
   and never to the downstream runs.  `rerun_root` must not be false.
 - A user who may not rerun with changes is a 403.
@@ -136,15 +137,45 @@ request = {"changes": {"env": "NAME"}}
 `apsis rerun RUN-ID --env NAME` does the same, and works with `--downstream`,
 but not with `--dry-run` or `--downstream-only`.
 
+With `rerun.changes.command` true, a listed user can also rerun a run with its
+command edited, which lets them run any command as the job's user:
+```
+POST /api/v1/runs/RUN-ID/rerun
+request = {"changes": {"command": "STRING"}}
+```
+
+- `STRING` is the whole command, split into words the way a shell splits them.
+  No shell runs it and templates aren't expanded.  The words replace the job's
+  whole command list, and nothing else about the run changes.
+- `rerun_changes` metadata then has `"command": {"from": ["OLD-WORD", ...],
+  "to": ["NEW-WORD", ...]}`, without `env` if no env was sent.  `from` is the
+  command the job had for the instance of RUN-ID when it was edited.  The new run
+  runs `to` even if the job's command has changed since.
+- `env` may be sent with `command`, in which case it applies to the first word of
+  the edited command, which has to match `rerun.changes.env.path`.
+- Each rerun starts from the job's command, so a rerun of an edited run keeps the
+  edit only if `command` is sent again.
+- The log shows the edited command, cut short after 100 characters.
+- It is a 400 if the command edit is off, `STRING` isn't a string, can't be
+  split, has no program to run, or has a NUL byte, or the job is gone, doesn't
+  bind, or has no command list.
+
+`apsis rerun RUN-ID --command STRING` does the same for one RUN-ID, with the same
+limits on flags as `--env`.
+
 To find what you may change on a rerun of a run:
 ```
 GET /api/v1/runs/RUN-ID/rerun_changes
-response = {"env": {"current": "OLD-NAME", "pattern": "PATTERN"}}
+response = {"env": {"current": "OLD-NAME", "pattern": "PATTERN"},
+            "command": {"current": "STRING"}}
 ```
 
-`current` comes from the command the job now has for the instance of RUN-ID,
-which is what a rerun with no changes runs, and not from RUN-ID's own command.
-The response is `{}` if you may change nothing for this run, or the job is gone
+Both `current` values come from the command the job now has for the instance of
+RUN-ID, which is what a rerun with no changes runs, and not from RUN-ID's own
+command.  `current` of `command` is quoted so that splitting it gives the same
+words back.  The command shown for editing is the job's command as bound for
+RUN-ID, so a run ID in it is RUN-ID's.  Each key is there only if you may make
+that change.  The response is `{}` if you may change nothing, or the job is gone
 or doesn't bind.
 
 ### Read a rerun batch
