@@ -183,6 +183,54 @@ def test_env_kept_through_reload_and_restart(tmp_path: Path) -> None:
         assert _output(client, new) == "new c\n"
 
 
+def test_rerun_after_job_moves_env(tmp_path: Path) -> None:
+    _make_envs(tmp_path)
+    old_word, new_word = _word(tmp_path, "old"), _word(tmp_path, "new")
+    jobs = [_job("build", program=_argv(old_word))]
+    with _alice(jobs, _cfg(tmp_path)) as (svc, client), svc.agent():
+        old = _schedule(client, "build")
+        svc.wait_run(old)
+        dump_job(svc.jobs_dir, _job("build", program=_argv(new_word)))
+        assert client.post("/api/control/reload_jobs").status_code == 200
+
+        # the job moved to the very env that's asked for
+        failed = _rerun(client, old, "new")
+
+        run = svc.wait_run(failed)
+        assert run["state"] == "error"
+        assert run["meta"]["state_reason"] == (
+            f"job command of {failed} changed, it starts with {new_word} not {old_word}"
+        )
+        assert "rerun_changes" not in run["meta"]
+
+        # its own command is the job's, so it can be changed
+        again = _rerun(client, failed, "old")
+
+        assert svc.wait_run(again)["state"] == "success"
+        assert _output(client, again) == "old\n"
+
+
+def test_schedule_ignores_record(tmp_path: Path) -> None:
+    old_word = _word(tmp_path, "old")
+    jobs = [_job("build", program=_argv(old_word))]
+    with _alice(jobs, _cfg(tmp_path)) as (svc, client):
+        env = {"from": "old", "to": "new", "from_path": old_word, "path": _word(tmp_path, "new")}
+        record = {"user": "alice", "env": env}
+        body = {
+            "job_id": "build",
+            "args": {"date": DATE},
+            "times": {"schedule": LATER},
+            "rerun_changes": record,
+            "meta": {"rerun_changes": record},
+        }
+
+        run_id = _new_run_id(client.post("/api/v1/runs", json=body))
+
+        run = svc.get_run(run_id)
+        assert "rerun_changes" not in run["meta"]
+        assert run["program"]["argv"] == [old_word]
+
+
 def test_refused(tmp_path: Path) -> None:
     old_word = _word(tmp_path, "old")
     programs = {

@@ -9,7 +9,8 @@ import pytest
 from apsis.apsis import Apsis
 from apsis.config import check
 from apsis.jobs import InMemoryJobs, Jobs, jso_to_job
-from apsis.rerun_changes import check_changes, get_changeable
+from apsis.program.procstar.agent import BoundProcstarProgram
+from apsis.rerun_changes import apply_changes, check_changes, get_changeable
 from apsis.runs import Instance, Run, RunError
 from apsis.sqlite import SqliteDB
 from apsis.states import State
@@ -23,6 +24,8 @@ ENV = {"path": "/opt/envs/{env}/bin/run", "pattern": "[a-z]+"}
 @pytest.mark.parametrize(
     "changes, message",
     [
+        (["alice"], "rerun.changes must be a mapping"),
+        ({"env": "x"}, "rerun.changes.env must be a mapping"),
         ({"users": "alice"}, "users must be a list of strings"),
         ({"users": [1]}, "users must be a list of strings"),
         ({"env": {"path": ENV["path"]}}, "needs both path and pattern"),
@@ -34,7 +37,7 @@ ENV = {"path": "/opt/envs/{env}/bin/run", "pattern": "[a-z]+"}
         ({"env": ENV | {"pattern": 1}}, "pattern doesn't compile"),
     ],
 )
-def test_bad_config(tmp_path: Path, changes: dict, message: str) -> None:
+def test_bad_config(tmp_path: Path, changes: dict | list, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         check({"rerun": {"changes": changes}}, tmp_path)
 
@@ -54,6 +57,43 @@ def test_users_override(tmp_path: Path) -> None:
     assert get_changeable(cfg, run, "ali") == {}
     with pytest.raises(PermissionError):
         check_changes(cfg, run, {"env": "new"}, "ali")
+
+
+def test_path_is_literal() -> None:
+    env = {"path": "/opt/envs+x/{env}/bin/run.sh", "pattern": "[a-z]+"}
+    cfg = {"rerun": {"changes": {"users": ["alice"], "env": env}}}
+
+    def changeable(word: str) -> dict:
+        run = Run(Instance("job", {}))
+        run.program = BoundProcstarProgram([word], group_id="default")
+        return get_changeable(cfg, run, "alice")
+
+    assert changeable("/opt/envs+x/old/bin/run.sh")["env"]["current"] == "old"
+    # neither side of the env name is read as a regex
+    assert changeable("/opt/envsx/old/bin/run.sh") == {}
+    assert changeable("/opt/envs+x/old/bin/run_sh") == {}
+
+
+class _SelfBoundProgram:
+    """A program that binds to itself."""
+
+    def __init__(self, argv: list[str]) -> None:
+        self.argv = argv
+
+    def bind(self, _args: dict) -> "_SelfBoundProgram":
+        return self
+
+
+def test_apply_leaves_job_program() -> None:
+    cfg = {"rerun": {"changes": {"users": ["alice"], "env": ENV}}}
+    program = _SelfBoundProgram(["/opt/envs/old/bin/run", "a"])
+    run = Run(Instance("job", {}))
+    run.program = program.bind({})
+
+    apply_changes(run, check_changes(cfg, run, {"env": "new"}, "alice"))
+
+    assert run.program.argv == ["/opt/envs/new/bin/run", "a"]
+    assert program.argv == ["/opt/envs/old/bin/run", "a"]
 
 
 def _jobs(program: dict) -> InMemoryJobs:
@@ -103,26 +143,21 @@ async def test_job_loses_command_list(tmp_path: Path) -> None:
     new = await _rerun(apsis, old, "new")
     assert new.state == State.error
     assert new.meta["state_reason"] == f"{new.run_id} has no command list"
+    assert "rerun_changes" not in db.run_db.get(new.run_id).meta
     assert "scheduled: now" not in run_log(apsis, new.run_id)
     await apsis.shut_down()
 
 
 @pytest.mark.asyncio
-async def test_rerun_after_job_command_changes(tmp_path: Path) -> None:
+async def test_job_removed(tmp_path: Path) -> None:
     apsis, db, old = await _make_apsis(tmp_path)
-    apsis.jobs = Jobs(_jobs(_argv_program("a", "moved")), db.job_db)
+    apsis.jobs = Jobs(InMemoryJobs([]), db.job_db)
 
     new = await _rerun(apsis, old, "new")
 
     assert new.state == State.error
-    assert new.meta["state_reason"] == (
-        f"job command of {new.run_id} changed, "
-        "it starts with /opt/envs/moved/bin/run not /opt/envs/old/bin/run"
-    )
-    # the errored run has the job's command so it can be changed again
-    again = await _rerun(apsis, new, "new")
-    assert again.state == State.waiting
-    assert again.program.argv == ["/opt/envs/new/bin/run", "a"]
+    assert "rerun_changes" not in db.run_db.get(new.run_id).meta
+    assert f"scheduled as rerun of {old.run_id}" in run_log(apsis, new.run_id)
     await apsis.shut_down()
 
 
@@ -137,6 +172,7 @@ async def test_refresh_after_job_command_changes(tmp_path: Path) -> None:
 
     assert run.state == State.waiting
     assert run.program.argv == ["/opt/envs/new/bin/run", "a"]
+    assert run.meta["rerun_changes"]["env"]["to"] == "new"
     await apsis.shut_down()
 
 

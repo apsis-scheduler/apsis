@@ -2,6 +2,7 @@
 Rerunning a run with a change to its command.
 """
 
+import copy
 import re
 
 from .exc import SchemaError
@@ -63,7 +64,7 @@ def check_changes(cfg: dict, run: Run, changes: object, user: str | None) -> dic
     old_path = _get_argv(run)[0]
     record = run.meta.get(META_KEY)
     # if this run was itself changed, keep the word that change replaced
-    if record is not None and old_path == record["env"]["path"]:
+    if record is not None:
         old_path = record["env"]["from_path"]
     path = template.replace("{env}", name)
     env = {"from": old_name, "to": name, "from_path": old_path, "path": path}
@@ -81,9 +82,8 @@ def get_changeable(cfg: dict, run: Run, user: str | None) -> dict:
     return {"env": {"current": name, "pattern": pattern}}
 
 
-def apply_changes(run: Run) -> None:
-    """Puts the change recorded on `run`, if any, into its bound program."""
-    changes = run.meta.get(META_KEY)
+def apply_changes(run: Run, changes: dict | None) -> None:
+    """Puts `changes`, if any, into the bound program of `run` and records them on it."""
     if changes is not None:
         word, *rest = _get_argv(run)
         env = changes["env"]
@@ -91,4 +91,8 @@ def apply_changes(run: Run) -> None:
             raise RunError(
                 f"job command of {run.run_id} changed, it starts with {word} not {env['from_path']}"
             )
-        run.program.argv = [env["path"], *rest]
+        # a program may bind to itself, so change a copy
+        program = copy.copy(run.program)
+        program.argv = [env["path"], *rest]
+        run.program = program
+        run.meta[META_KEY] = changes

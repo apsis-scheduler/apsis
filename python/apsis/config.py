@@ -91,6 +91,8 @@ def check(cfg, base_path: Path):
         raise ValueError("rerun.downstream.max_runs must be a positive integer")
 
     changes = get_cfg(cfg, "rerun.changes", None) or {}
+    if not isinstance(changes, dict):
+        raise ValueError("rerun.changes must be a mapping")
     set_cfg(cfg, "rerun.changes", changes)
     users = changes.get("users")
     if users is not None and not (
@@ -98,6 +100,8 @@ def check(cfg, base_path: Path):
     ):
         raise ValueError("rerun.changes.users must be a list of strings")
     env = changes.get("env") or {}
+    if not isinstance(env, dict):
+        raise ValueError("rerun.changes.env must be a mapping")
     env_path, env_pattern = env.get("path"), env.get("pattern")
     if (env_path is None) != (env_pattern is None):
         raise ValueError("rerun.changes.env needs both path and pattern or neither")

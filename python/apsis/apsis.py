@@ -685,12 +685,14 @@ class Apsis:
         the instances in `pins`, attaches the job's labels, and applies the
         changes it records.
         """
+        # off the run until applied, so one that fails to bind has no record
+        changes = run.meta.pop(META_KEY, None)
         job = self.jobs.get_job(run.inst.job_id)
         validate_args(run, job.params)
         bind(run, job, self.jobs)
         run.conds = pin(run.conds, pins)
         run.meta["job"] = {"labels": job.meta.get("labels", [])}
-        apply_changes(run)
+        apply_changes(run, changes)
 
     async def __cancel_wait(self, run: Run, operation: str) -> None:
         """
@@ -771,7 +773,8 @@ class Apsis:
             time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user, pins=pins
         )
         msg = f"scheduled as rerun of {run.run_id}"
-        if changes is not None:
+        # a run that failed to bind has no record
+        if changes is not None and META_KEY in new_run.meta:
             env = changes["env"]
             msg += f" with env {env['to']} instead of {env['from']}"
         self.run_log.info(new_run, by_user(msg, user))

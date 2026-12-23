@@ -121,7 +121,7 @@ request = {"changes": {"env": "NAME"}}
   both envs.
 - `from_path` is the word that is replaced.  If RUN-ID was itself changed, it is
   the word replaced then.  The new run ends in error if its job's command no
-  longer starts with it.
+  longer starts with it, and then has no `rerun_changes` metadata.
 - `changes` may be sent with `downstream`, in which case it applies to RUN-ID
   and never to the downstream runs.  `rerun_root` must not be false.
 - A user who may not rerun with changes is a 403.
