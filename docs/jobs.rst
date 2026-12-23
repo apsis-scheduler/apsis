@@ -216,10 +216,12 @@ downstream of it, as one rerun batch.  Where a run in the batch depends on an
 instance that is also in the batch, a `pinned_dependency` condition takes the
 place of the dependency.  It waits for that one new run to reach one of the
 states of the dependency, so an older success doesn't count, and `exist` doesn't
-apply.  It keeps waiting if the new run finishes in some other state.  Other
-conditions stay as they are, and the run keeps its pinned waits through a jobs
-reload or a restart for as long as its job has the dependency.  Instances in a
-dependency cycle are left out of a batch and can be rerun one at a time.
+apply.  The wait follows automatic retries of that run, and if the run or its
+last retry finishes in some other state, the waiting run is skipped.  A retry of
+a run in a batch stays in the batch.  Other conditions stay as they are, and the
+run keeps its pinned waits through a jobs reload or a restart for as long as its
+job has the dependency.  Instances in a dependency cycle are left out of a batch
+and can be rerun one at a time.
 
 
 .. _binding:

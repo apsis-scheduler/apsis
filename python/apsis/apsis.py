@@ -14,7 +14,7 @@ import traceback
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
-from .cond.dependency import Dependency, PinnedDependency, pin
+from .cond.dependency import Dependency, PinnedDependency, get_pins, pin
 from .downstream import (
     MAX_TREE_BUILDS,
     Batch,
@@ -666,13 +666,8 @@ class Apsis:
         """
         fresh = Run(run.inst)
         fresh.run_id = run.run_id
-        pins = {
-            Instance(c.job_id, c.args): c.run_id
-            for c in run.conds or ()
-            if isinstance(c, PinnedDependency)
-        }
         try:
-            self.__bind(fresh, pins)
+            self.__bind(fresh, get_pins(run.conds))
         except Exception as exc:
             raise RunError(f"can't refresh {run.run_id}: {exc}") from exc
         return fresh
@@ -820,7 +815,6 @@ class Apsis:
         user: str | None,
     ) -> None:
         """Creates the runs of `batch` for the nodes in `order`, adding to it as it goes."""
-        header = {}
         created = {}
         try:
             for node in order:
@@ -851,6 +845,7 @@ class Apsis:
                 meta = {"rerun_batch": {"id": batch.batch_id}} if batch.run_ids else {}
                 new_run = await self.rerun(prior, meta=meta, user=user, pins=created)
                 batch.run_ids.append(new_run.run_id)
+                header = None
                 if batch.batch_id is None:
                     # the first run's number names the batch and it keeps the header
                     batch.batch_id = f"b{run_number(new_run.run_id)}"
@@ -860,13 +855,10 @@ class Apsis:
                         "time": str(now()),
                         "run_id": run.run_id,
                         "choice": choice,
-                        "run_ids": batch.run_ids,
+                        "run_ids": [],
                     }
-                # save the list after each run so a hard stop can't lose it, getting the first run
-                # again since it may have finished and changed while yielding
-                _, first = self.run_store.get(batch.run_ids[0])
-                first.meta["rerun_batch"] = header
-                self.run_store.update(first, now())
+                # save the list after each run so a hard stop can't lose it
+                self.add_to_batch(batch.batch_id, new_run.run_id, header)
 
                 conds = new_run.conds or []
                 # each pinned run once, in order
@@ -891,6 +883,19 @@ class Apsis:
                 _, first = self.run_store.get(batch.run_ids[0])
                 for inst in batch.changed:
                     self.run_log.info(first, f"not rerunning {inst}, it can't be rerun now")
+
+    def add_to_batch(self, batch_id: str, run_id: str, header: dict | None = None) -> None:
+        """Adds `run_id` to the run list of rerun batch `batch_id`, saving a new `header` first."""
+        try:
+            # get the first run each time since it may have finished and changed
+            _, first = self.run_store.get(f"r{batch_id.removeprefix('b')}")
+        except LookupError:
+            log.warning(f"no first run of rerun batch {batch_id}, not listing {run_id}")
+            return
+        if header is not None:
+            first.meta["rerun_batch"] = header
+        first.meta["rerun_batch"]["run_ids"].append(run_id)
+        self.run_store.update(first, now())
 
     async def stop_run(self, run, *, user: str | None = None):
         """

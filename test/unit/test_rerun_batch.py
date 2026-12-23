@@ -274,6 +274,41 @@ async def test_run_that_fails_to_bind_joins_batch(tmp_path: Path) -> None:
     assert new_b.state == State.error
     assert new_b.meta["rerun_batch"] == {"id": batch.batch_id}
     assert new_c.conds == [PinnedDependency("b", {}, run_id=new_b.run_id)]
+    # b errored before c's wait started, so c is skipped within a few loop steps
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert new_c.state == State.skipped
+    assert new_c.meta["state_reason"] == f"upstream run {new_b.run_id} of b() is error"
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_run_added_while_creating(tmp_path: Path) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+
+    async def add_run() -> str:
+        """Finishes the batch's first run and adds a run to the batch, as a retry would."""
+        await _first_message(apsis, "a")
+        (new_a,) = _job_runs(apsis, "a") - {a.run_id}
+        await apsis.skip(apsis.run_store.get(new_a)[1])
+        apsis.add_to_batch(f"b{new_a[1:]}", "r999")
+        return new_a
+
+    new_a, batch = await asyncio.gather(add_run(), apsis.rerun_batch(a, "not-succeeded"))
+
+    run_ids = db.run_db.get(new_a).meta["rerun_batch"]["run_ids"]
+    assert sorted(run_ids) == sorted([*batch.run_ids, "r999"])
+    assert "r999" not in batch.run_ids
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_add_to_missing_batch(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    apsis, _, _ = await _make_apsis(tmp_path)
+
+    apsis.add_to_batch("b999", "r1000")
+
+    assert "no first run of rerun batch b999, not listing r1000" in caplog.messages
     await apsis.shut_down()
 
 

@@ -98,7 +98,9 @@ response = {
 
 Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
 first run's also has `user`, `time`, the `run_id` asked about, the `choice`, and
-`run_ids`.
+`run_ids`, which automatic retries of the batch's runs join.  A batch run is
+skipped if the run it waits on, after its retries, doesn't end in a state it
+accepts.
 
 `apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
 reruns it, sending as `include` the instances the printed tree includes.

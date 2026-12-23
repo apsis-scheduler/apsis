@@ -167,7 +167,7 @@ class Dependency(RunStoreCondition):
 
 class PinnedDependency(Dependency):
     """
-    Waits for one run of a job instance to reach a state or states.
+    Waits for one run of a job instance, or its last retry, to reach a state or states.
     """
 
     def __init__(
@@ -199,17 +199,26 @@ class PinnedDependency(Dependency):
             )
 
     async def wait(self, run_store: RunStore) -> bool | Condition.Transition:
-        # subscribe before reading the run so no transition is missed
-        with run_store.publisher.subscription(predicate=lambda m: m.run_id == self.run_id) as sub:
-            try:
-                _, run = run_store.get(self.run_id)
-            except LookupError:
-                inst = Instance(self.job_id, self.args)
-                return self.Transition(State.error, f"no run {self.run_id} of {inst}")
-            state = run.state
-            while state not in self.states:
-                state = (await anext(sub)).state
-            return True
+        inst = Instance(self.job_id, self.args)
+        run_id = self.run_id
+        # the filter follows run_id, so each run is subscribed to before it is read
+        with run_store.publisher.subscription(predicate=lambda m: m.run_id == run_id) as sub:
+            while True:
+                try:
+                    _, run = run_store.get(run_id)
+                except LookupError:
+                    return self.Transition(State.error, f"no run {run_id} of {inst}")
+                retry = run.meta.get("retry", {})
+                if run.state in RETRIED_STATES and retry.get("pending"):
+                    run_id = retry["next"]
+                elif run.state in self.states:
+                    return True
+                elif run.state.finished:
+                    return self.Transition(
+                        State.skipped, f"upstream run {run_id} of {inst} is {run.state.name}"
+                    )
+                else:
+                    await anext(sub)
 
 
 def pin(conds: Sequence[Condition], run_ids: Mapping[Instance, str]) -> list[Condition]:
@@ -220,3 +229,10 @@ def pin(conds: Sequence[Condition], run_ids: Mapping[Instance, str]) -> list[Con
         else c
         for c in conds
     ]
+
+
+def get_pins(conds: Sequence[Condition] | None) -> dict[Instance, str]:
+    """Returns the pinned run ID of each instance that `conds` pin."""
+    return {
+        Instance(c.job_id, c.args): c.run_id for c in conds or () if isinstance(c, PinnedDependency)
+    }

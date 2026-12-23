@@ -283,7 +283,7 @@ async def test_retry_error_after_start():
     apsis.jobs = InMemoryJobs([Job("job", retry=Retry(1, 0))])
     metas = []
 
-    async def rerun(run, *, time, meta):
+    async def rerun(run, *, time, meta, pins):
         metas.append(meta)
         new_run = Run(run.inst)
         new_run.run_id = "r1"

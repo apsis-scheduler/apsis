@@ -7,7 +7,7 @@ from ora import Time
 from pathlib import Path
 import pytest
 
-from apsis.jobs import dump_job
+from apsis.jobs import Job, Retry, dump_job
 from apsis.service.client import APIError
 from test_downstream import DATE, _dry_run, _job, _schedule, _service
 from test_retry import _log_messages
@@ -38,6 +38,12 @@ def _plain(job_id: str) -> tuple[str, str, None]:
 def _conds(run: dict) -> list[tuple[str, str | None, str | None]]:
     """Returns the type, job ID, and pinned run ID of each condition of `run`."""
     return [(c["type"], c.get("job_id"), c.get("run_id")) for c in run["conds"]]
+
+
+def _retried(job: Job) -> Job:
+    """Returns `job` with one retry after a second."""
+    job.retry = Retry(1, 1)
+    return job
 
 
 def test_failed_chain(tmp_path: Path) -> None:
@@ -123,9 +129,115 @@ def test_pinned_states(tmp_path: Path) -> None:
         assert run["conds"][0]["states"] == ["success", "failure"]
         assert svc.get_run(new_source)["state"] == "failure"
         # an old success of source doesn't count
-        run = svc.get_run(new_strict)
-        assert run["state"] == "waiting"
+        run = svc.wait_run(new_strict)
+        assert run["state"] == "skipped"
         assert _conds(run) == [_pinned("source", new_source)]
+
+
+def test_skip_chain() -> None:
+    program = _shell("exit 1")
+    jobs = [_job("fetch", program=program), _job("load", "fetch"), _job("report", "load")]
+    # raises on every run it fires for, which shows in the run's log
+    action = {
+        "type": "apsis.actions.test.CheckLabelAction",
+        "label": "missing",
+        "if": {"states": ["failure", "error"]},
+    }
+    svc = _service(jobs, {"action": action})
+    with svc, svc.agent():
+        fetch, load, report = (_schedule(svc, j.job_id) for j in jobs)
+        svc.wait_run(fetch)
+        for run_id in (load, report):
+            svc.client.skip(run_id)
+
+        batch = svc.client.rerun_batch(fetch, "not-succeeded")["rerun_batch"]
+
+        new_fetch, new_load, new_report = batch["run_ids"]
+        for down, up, job_id, state in (
+            (new_load, new_fetch, "fetch", "failure"),
+            (new_report, new_load, "load", "skipped"),
+        ):
+            run = svc.wait_run(down)
+            assert run["state"] == "skipped"
+            reason = f"upstream run {up} of {job_id}(date={DATE}) is {state}"
+            assert run["meta"]["state_reason"] == reason
+            log = _log_messages(svc, down)
+            assert reason in log
+            assert "error: run missing label: missing" not in log
+        assert "error: run missing label: missing" in _log_messages(svc, new_fetch)
+
+
+def test_skip_after_last_retry(tmp_path: Path) -> None:
+    # fails while the fail file exists
+    fail = tmp_path / "fail"
+    jobs = [
+        _retried(_job("source", program=_shell(f"test ! -e {fail}"))),
+        _job("strict", "source", rerun="always"),
+        _job("tolerant", conds=[_dep("source", "success", "failure")], rerun="always"),
+    ]
+    svc = _service(jobs)
+    with svc, svc.agent():
+        source, strict, tolerant = (_schedule(svc, j.job_id) for j in jobs)
+        for run_id in (source, strict, tolerant):
+            assert svc.wait_run(run_id)["state"] == "success"
+        fail.touch()
+
+        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
+
+        new_source, new_strict, new_tolerant = batch["run_ids"]
+        strict_run = svc.wait_run(new_strict)
+        tolerant_run = svc.wait_run(new_tolerant)
+        retry_id = svc.get_run(new_source)["meta"]["retry"]["next"]
+        last = svc.get_run(retry_id)
+        assert last["state"] == "failure"
+        assert strict_run["state"] == "skipped"
+        assert strict_run["meta"]["state_reason"].startswith(f"upstream run {retry_id} of source(")
+        assert Time(strict_run["times"]["skipped"]) >= Time(last["times"]["failure"])
+        assert tolerant_run["state"] == "success"
+        assert Time(tolerant_run["times"]["running"]) >= Time(last["times"]["failure"])
+
+
+def test_retries_in_batch(tmp_path: Path) -> None:
+    def flaky(name: str) -> dict:
+        """Returns a program that fails once if the file `name` exists."""
+        path = tmp_path / name
+        return _shell(f"if test -e {path}; then rm {path}; exit 1; fi")
+
+    jobs = [
+        _retried(_job("source", program=flaky("source"))),
+        _retried(_job("child", "source", program=flaky("child"), rerun="always")),
+        _job("leaf", "child", rerun="always"),
+    ]
+    svc = _service(jobs)
+    with svc, svc.agent():
+        source, child, leaf = (_schedule(svc, j.job_id) for j in jobs)
+        for run_id in (source, child, leaf):
+            assert svc.wait_run(run_id)["state"] == "success"
+        (tmp_path / "source").touch()
+        (tmp_path / "child").touch()
+
+        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
+
+        new_source, new_child, new_leaf = batch["run_ids"]
+        leaf_run = svc.wait_run(new_leaf)
+        assert leaf_run["state"] == "success"
+        source_retry, child_retry = (
+            svc.get_run(r)["meta"]["retry"]["next"] for r in (new_source, new_child)
+        )
+        run = svc.get_run(child_retry)
+        assert run["state"] == "success"
+        assert Time(leaf_run["times"]["running"]) >= Time(run["times"]["success"])
+        assert _conds(run) == [_pinned("source", new_source)]
+        for run_id in (source_retry, child_retry):
+            assert svc.get_run(run_id)["meta"]["rerun_batch"] == {"id": batch["id"]}
+        header = svc.get_run(new_source)["meta"]["rerun_batch"]
+        assert header["run_ids"] == [*batch["run_ids"], source_retry, child_retry]
+
+        # a rerun by a person doesn't join the batch
+        rerun = svc.client.rerun(new_child)
+        assert "rerun_batch" not in rerun["meta"]
+        svc.wait_run(rerun["run_id"])
+        assert svc.get_run(new_source)["meta"]["rerun_batch"] == header
 
 
 def test_creation_order() -> None:
