@@ -124,6 +124,21 @@ describe('rerun batch page', () => {
     expect(header()).toBe('rerun of r100 with all, started 2026-12-22 18:12:00')
   })
 
+  test('shows a choice it does not know as it is', async () => {
+    await respond(batch(FINISHED, {choice: 'only-failed', user: null}))
+    expect(header()).toBe('rerun of r100 with only-failed, started 2026-12-22 18:12:00')
+  })
+
+  test('the batch ID stays one path segment of the fetch URLs', async () => {
+    await respond(batch(WAITING))
+    await go('/batches/..%2Fruns')
+    expect(urls()).toEqual([batchUrl('..%2Fruns')])
+    await respond(batch(WAITING))
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+    expect(urls()).toEqual([batchUrl('..%2Fruns') + '/cancel'])
+  })
+
   test('reads again every few seconds until every run has finished', async () => {
     // no second read while the first is in flight
     await advance(10000)
@@ -213,6 +228,49 @@ describe('rerun batch page', () => {
     expect(text(find('.skipped'))).toBe('Skipped 2 runs.')
     expect(states()).toEqual(['skipped', 'skipped'])
     expect(find('.cancel')).toBe(null)
+  })
+
+  test('there is nothing to cancel when the unfinished runs are all running', async () => {
+    await respond(batch([run('r101', 'prices/load', 'success'), run('r102', 'options/build', 'running')]))
+    expect(find('.cancel')).toBe(null)
+  })
+
+  test('cancel is disabled while a cancel is in flight', async () => {
+    await respond(batch(WAITING))
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+    expect(find('.cancel').disabled).toBe(true)
+    const first = fetches.shift()
+
+    // another batch starts over
+    await go('/batches/b42')
+    await respond(batch(WAITING, {id: 'b42'}))
+    expect(find('.cancel').disabled).toBe(false)
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+
+    // the last batch's cancel settling leaves it disabled
+    first.resolve(failed(500))
+    await flush()
+    expect(find('.cancel').disabled).toBe(true)
+    await respond(failed(500))
+    expect(find('.cancel').disabled).toBe(false)
+  })
+
+  test('moving to another batch closes the cancel modal and drops the skipped message', async () => {
+    await respond(batch(WAITING))
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+    await respond(ok({run_ids: ['r102']}))
+    await respond(batch(WAITING))
+    await click('.cancel', 'Cancel')
+    expect(find('.skipped')).not.toBe(null)
+    expect(find('.modal')).not.toBe(null)
+
+    await go('/batches/b42')
+    await respond(batch(WAITING, {id: 'b42'}))
+    expect(find('.skipped')).toBe(null)
+    expect(find('.modal')).toBe(null)
   })
 
   test('cancel during a read reads again once that read is done', async () => {

@@ -16,11 +16,20 @@ const ROWS = [
 
 function mount(rows) {
   return new Vue({
-    render: h => h(RunTree, {
-      props: {rows},
-      scopedSlots: {row: ({ row }) => h('span', {class: 'key'}, row.key)},
-    }),
+    data: {rows},
+    render(h) {
+      return h(RunTree, {
+        props: {rows: this.rows},
+        scopedSlots: {row: ({ row }) => h('span', {class: 'key'}, row.key)},
+      })
+    },
   }).$mount()
+}
+
+// replaces the rows with new objects that have the same keys
+async function refresh(vm) {
+  vm.rows = vm.rows.map(r => ({...r}))
+  await Vue.nextTick()
 }
 
 // the key, depth and count text of each row shown
@@ -76,6 +85,24 @@ describe('RunTree', () => {
     expect(keys(vm).length).toBe(51)
     await click(vm, 'Collapse All')
     expect(keys(vm)).toEqual(['a'])
+  })
+
+  test('rows opened or closed one at a time stay that way when the rows are replaced', async () => {
+    const vm = mount(ROWS)
+    await click(vm, 'Collapse options/build')
+    await refresh(vm)
+    expect(keys(vm)).toEqual(['a', 'b', 'c', 'e'])
+
+    await click(vm, 'Collapse All')
+    await click(vm, 'Expand prices/load')
+    await refresh(vm)
+    expect(keys(vm)).toEqual(['a', 'b', 'c', 'e'])
+  })
+
+  test('rows whose parents go round in a loop are each shown once', () => {
+    const rows = [row('a', 'a'), row('b', 'a'), row('c', 'd'), row('d', 'c'), row('e', 'd'), row('f')]
+    expect(shown(mount(rows)))
+      .toEqual([['f', 0, ''], ['a', 0, ''], ['b', 1, ''], ['c', 0, ''], ['d', 1, ''], ['e', 2, '']])
   })
 
   test('the job name filter shows matching rows with the rows above them', async () => {

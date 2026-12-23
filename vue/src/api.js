@@ -40,11 +40,11 @@ export function getRerunUrl(run_id) {
 }
 
 export function getRerunBatchUrl(batch_id) {
-  return getUrl('rerun_batches', batch_id)
+  return getUrl('rerun_batches', encodeURIComponent(batch_id))
 }
 
 export function getRerunBatchCancelUrl(batch_id) {
-  return getUrl('rerun_batches', batch_id, 'cancel')
+  return getUrl('rerun_batches', encodeURIComponent(batch_id), 'cancel')
 }
 
 export function getRunUpdatesUrl(run_id, init) {

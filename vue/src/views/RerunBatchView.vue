@@ -6,7 +6,7 @@ div
     div.subhead
       | rerun of&nbsp;
       Run(:run-id="batch.run_id")
-      | &nbsp;with {{ CHOICE_NAMES[batch.choice] }}, started&nbsp;
+      | &nbsp;with {{ CHOICE_NAMES[batch.choice] || batch.choice }}, started&nbsp;
       Timestamp(:time="batch.time")
       span(v-if="batch.user") &nbsp;by {{ batch.user }}
 
@@ -14,7 +14,7 @@ div
       span.row-centered(v-for="state in sortStates(Object.keys(batch.counts))" :key="state")
         | {{ batch.counts[state] }}&nbsp;
         State(:state="state" name)
-      button.cancel(v-if="cancellable" @click="confirming = true") Cancel
+      button.cancel(v-if="cancellable" :disabled="cancelling" @click="confirming = true") Cancel
 
     div.skipped(v-if="skipped !== null") Skipped {{ skipped }} {{ skipped === 1 ? 'run' : 'runs' }}.
 
@@ -82,6 +82,8 @@ export default {
       // null until first read, undefined if there's no such batch
       batch: null,
       confirming: false,
+      // true while a cancel request is in flight
+      cancelling: false,
       // number of runs the last cancel skipped
       skipped: null,
     }
@@ -128,6 +130,7 @@ export default {
       this.poll = {timer: null, reading: false, again: false}
       this.batch = null
       this.confirming = false
+      this.cancelling = false
       this.skipped = null
       setTitle(this.batch_id, 'rerun batch')
       this.readBatch()
@@ -184,6 +187,7 @@ export default {
       this.closeModal()
       const poll = this.poll
       const url = api.getRerunBatchCancelUrl(this.batch_id)
+      this.cancelling = true
       fetch(url, {method: 'POST'})
         .then(async (response) => {
           if (!response.ok) {
@@ -197,6 +201,10 @@ export default {
           this.readBatch()
         })
         .catch(err => { store.state.errors.push('fetch ' + url + ' ' + err) })
+        .then(() => {
+          if (poll === this.poll)
+            this.cancelling = false
+        })
     },
   },
 

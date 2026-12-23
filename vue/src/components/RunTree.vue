@@ -69,9 +69,11 @@ export default {
       const keys = new Set(this.rows.map(row => row.key))
       const children = groupBy(this.rows, row => keys.has(row.parent) ? row.parent : '')
       const words = this.filter.toLowerCase().split(' ')
+      const visited = new Set()
 
       const toNode = row => {
-        const nodes = (children[row.key] || []).map(toNode)
+        visited.add(row.key)
+        const nodes = (children[row.key] || []).filter(child => !visited.has(child.key)).map(toNode)
         return {
           row,
           children: nodes,
@@ -80,7 +82,12 @@ export default {
         }
       }
 
-      return (children[''] || []).map(toNode)
+      const top = (children[''] || []).map(toNode)
+      // rows whose parents go round in a loop aren't reached from the top
+      for (const row of this.rows)
+        if (!visited.has(row.key))
+          top.push(toNode(row))
+      return top
     },
 
     // rows to show in order
