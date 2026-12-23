@@ -171,6 +171,18 @@ def test_rules_for_cycles(parents: dict[str, tuple[str, ...]], cycle: set[str]) 
         assert _left_out(nodes, choice) == dict.fromkeys(cycle, LeftOut("cycle"))
 
 
+def test_rules_for_a_cycle_through_the_root() -> None:
+    # the root depends on back, which is under it
+    nodes = [
+        _node("root", "failure", parents=("back",)),
+        _node("mid", "failure"),
+        _node("back", "failure", parents=("mid",)),
+    ]
+
+    for choice in CHOICES:
+        assert _left_out(nodes, choice) == {"back": LeftOut("cycle")}
+
+
 def test_state_reason_of_a_success_followed_by_a_failure():
     node = _node("job", "success", "failure")
     node.runs[-1].meta["state_reason"] = "broke"
@@ -338,7 +350,9 @@ async def test_tree_stops_at_a_cycle_through_the_root(tmp_path: Path) -> None:
     tree = await store.tree(root)
 
     assert [n.inst.job_id for n in tree.nodes] == ["root", "child"]
-    assert tree.nodes[0].parents == []
+    child = tree.nodes[1].inst
+    assert tree.nodes[0].parents == [child]
+    assert get_left_out(tree.nodes, "always") == {child: LeftOut("cycle")}
 
 
 @pytest.mark.asyncio

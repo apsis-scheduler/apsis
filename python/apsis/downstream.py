@@ -96,9 +96,9 @@ def get_left_out(
 ) -> dict[Instance, LeftOut]:
     """Returns the downstream instances that a `choice` rerun of `nodes[0]` leaves out."""
     # the root is always rerun
-    downstream = nodes[1:]
+    root, *downstream = nodes
     # nodes in or under a cycle never get a place in the order
-    ordered = {n.inst for n in get_creation_order(nodes)}
+    ordered = {n.inst for n in get_creation_order(downstream)}
 
     def get_reason(node: Node) -> str | None:
         if node.in_flight:
@@ -109,7 +109,8 @@ def get_left_out(
             return "never"
         if node.state == State.success and (choice == "not-succeeded" or node.rerun != "always"):
             return "succeeded"
-        if node.inst not in ordered:
+        # an instance the root depends on is in a cycle through the root
+        if node.inst not in ordered or node.inst in root.parents:
             return "cycle"
         return None
 
@@ -398,7 +399,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
 
     # any instance in the tree that a node depends on is a parent, the tree parent first
     order = {n.inst: i for i, n in enumerate(walk)}
-    for node in walk[1:]:
+    for node in walk:
         others = _get_upstream(node.runs) & order.keys() - set(node.parents)
         node.parents += sorted(others, key=order.__getitem__)
         await asyncio.sleep(0)

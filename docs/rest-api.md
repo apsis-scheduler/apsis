@@ -134,7 +134,8 @@ Each INSTANCE is:
 - `instances` is in breadth first order and doesn't include the run's own
   instance, which is `root`.  An instance appears once, and `parents` lists
   every instance in the tree that it depends on, starting with the one it was
-  found under.  `root` has no parents.
+  found under.  `root` lists as parents the instances in the tree that it depends
+  on itself, which are left out with the reason `cycle`.
 - When a dependency passes at least one of the upstream job's args straight
   through, the dependent job's runs are found by those args, whenever they were
   scheduled, and `root`'s runs are found by its own args.
