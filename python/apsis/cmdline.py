@@ -333,7 +333,7 @@ def print_rerun_batch(batch: dict, con: rich.console.Console) -> None:
     con.print(f"rerun batch {batch['id']}: [run]{' '.join(batch['run_ids'])}[/]", soft_wrap=True)
     for inst in batch["changed"]:
         con.print(
-            f"not rerun, newest run isn't the one in the tree: {format_instance(inst)}",
+            f"not rerunning {format_instance(inst)}, it can't be rerun now",
             soft_wrap=True,
         )
 

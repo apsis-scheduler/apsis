@@ -175,7 +175,7 @@ class Batch:
     batch_id: str | None = None
     # in creation order
     run_ids: list[str] = field(default_factory=list)
-    # instances left alone since their newest run isn't the one in the tree
+    # instances left alone though they were named or about to be rerun
     changed: list[Instance] = field(default_factory=list)
 
     def to_jso(self) -> dict:

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from apsis.jobs import dump_job
+from apsis.service.client import APIError
 from test_downstream import DATE, _dry_run, _job, _schedule, _service
 from test_retry import _log_messages
 from test_unix_socket import run_log
@@ -62,9 +63,9 @@ def test_failed_chain(tmp_path: Path) -> None:
         svc.write_cfg()
         svc.restart()
 
-        res = svc.client.rerun_batch(
-            fetch, "not-succeeded", exclude=[{"job_id": "extra", "args": ARGS}]
-        )
+        # extra failed too but isn't named
+        include = [{"job_id": j, "args": ARGS} for j in ("load", "report")]
+        res = svc.client.rerun_batch(fetch, "not-succeeded", include=include)
 
         run_ids = res["rerun_batch"]["run_ids"]
         new_fetch, new_load, new_report = run_ids
@@ -261,9 +262,10 @@ def test_requests_and_root_left_out() -> None:
 
             for body, message in (
                 ({"downstream": "all"}, "unknown downstream choice: all"),
-                ({"downstream": "always", "exclude": [{"job_id": "child"}]}, "exclude must be"),
+                ({"downstream": "always", "include": [{"job_id": "child"}]}, "include must be"),
+                ({"downstream": "always", "include": None}, "include must be"),
                 ({"downstream": "always", "rerun_root": "no"}, "rerun_root must be a boolean"),
-                ({"downstream": "always", "excluded": []}, "unexpected keys: excluded"),
+                ({"downstream": "always", "exclude": []}, "unexpected keys: exclude"),
                 ({"downstream": "not-succeeded", "rerun_root": False}, "nothing to rerun"),
             ):
                 res = client.post(url, json=body)
@@ -281,6 +283,14 @@ def test_requests_and_root_left_out() -> None:
         assert list(svc.client.get_job_runs("child")) == [child]
 
         svc.client.mark(child, "failure")
+        # an empty include names nothing downstream, leaving only the run itself
+        with pytest.raises(APIError, match="nothing to rerun"):
+            svc.client.rerun_batch(source, "not-succeeded", include=[], rerun_root=False)
+        batch = svc.client.rerun_batch(source, "not-succeeded", include=[])["rerun_batch"]
+        (new_source,) = batch["run_ids"]
+        assert svc.wait_run(new_source)["job_id"] == "source"
+        assert list(svc.client.get_job_runs("child")) == [child]
+
         roots = set(svc.client.get_job_runs("source"))
         batch = svc.client.rerun_batch(source, "not-succeeded", rerun_root=False)["rerun_batch"]
 

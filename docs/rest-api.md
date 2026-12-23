@@ -76,18 +76,22 @@ response = {
 - `downstream` is `not-succeeded` or `always`.  The downstream tree below says
   which instances each one includes.  Without `downstream`, only the run itself
   is rerun.
-- `exclude` is optional and lists instances to leave out.
+- `include` is optional and lists the only downstream instances that may be
+  rerun.  Each is still rerun only if the choice includes it when the request
+  arrives.  Without `include`, everything the choice includes is rerun.
 - `rerun_root` is optional and true by default.  If false, RUN-ID itself isn't
   rerun, only the downstream instances.
 - A request body, if there is one, that isn't a JSON object is a 400, and so is
   one with an unknown `downstream` choice, or with `downstream` and a bad
-  `exclude` or `rerun_root`.
+  `include` or `rerun_root`.
 - `run_ids` are the batch's runs in the order they were created.  The first one
   is in `runs` and `show_run_id`, and its number is the number in `id`.
-- `changed` lists instances that were left alone because, when their turn came,
-  their newest run wasn't the one in the downstream tree, or they had no
-  finished newest run.  A run the scheduler has only scheduled doesn't count as
-  the newest run here.
+- `changed` lists instances that were left alone, each once.  These are the
+  instances in `include` that weren't rerun, including any that aren't in the
+  downstream tree, and, with or without `include`, instances whose newest run,
+  when their turn came, wasn't the one in the tree, or that had no finished
+  newest run.  A run the scheduler has only scheduled doesn't count as the
+  newest run here.
 - The request fails if it would create no runs.
 
 Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
@@ -95,8 +99,8 @@ first run's also has `user`, `time`, the `run_id` asked about, the `choice`, and
 `run_ids`.
 
 `apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
-reruns it.  `--yes` skips the question, and `--downstream-only` leaves RUN-ID
-out.
+reruns it, sending as `include` the instances the printed tree includes.
+`--yes` skips the question, and `--downstream-only` leaves RUN-ID out.
 
 ### Downstream tree of a run
 
@@ -182,7 +186,7 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 `reason` and `parent` are null if `included` is true.  Otherwise `reason` is:
 
 - `in-flight`: the newest run isn't finished
-- `excluded`: the caller left the instance out
+- `excluded`: the request's `include` doesn't name the instance
 - `never`: the job's `rerun` value is `never`
 - `succeeded`: the instance succeeded, and the choice is `not-succeeded` or the
   job's `rerun` value isn't `always`

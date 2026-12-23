@@ -204,8 +204,14 @@ def main():
                 question = f"rerun {root}{count} downstream instances?"
                 if not rich.prompt.Confirm.ask(question, console=tree_con, default=False):
                     raise SystemExit(1)
+            # nothing downstream that the printed tree left out gets rerun
+            include = [
+                {"job_id": n["job_id"], "args": n["args"]}
+                for n in tree["instances"]
+                if n["choices"][args.downstream]["included"]
+            ]
             batch = client.rerun_batch(
-                run_id, args.downstream, rerun_root=not args.downstream_only
+                run_id, args.downstream, include=include, rerun_root=not args.downstream_only
             )["rerun_batch"]
             if args.format is None:
                 apsis.cmdline.print_rerun_batch(batch, con)

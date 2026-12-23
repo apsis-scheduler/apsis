@@ -1,6 +1,10 @@
 import pytest
 
 import apsis.cli
+from apsis.downstream import Node, Tree
+from apsis.runs import Instance, Run
+from apsis.service.client import Client
+from apsis.states import State
 
 
 @pytest.mark.parametrize("limit", ["0", "-1"])
@@ -43,3 +47,31 @@ def test_rerun_downstream_refused(
         apsis.cli.main()
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_rerun_downstream_sends_shown_instances(monkeypatch: pytest.MonkeyPatch) -> None:
+    nodes = []
+    # report succeeded, so only always includes it
+    for number, (job_id, state) in enumerate(
+        [("source", "failure"), ("load", "failure"), ("report", "success")], 1
+    ):
+        run = Run(Instance(job_id, {"date": "2026-01-02"}))
+        run.run_id, run.state = f"r{number}", State[state]
+        nodes.append(Node(run.inst, [run], "always", parents=[n.inst for n in nodes[:1]]))
+    tree = Tree(nodes, False).to_jso()
+    sent = []
+
+    def rerun_batch(*_: object, **kwargs: object) -> dict:
+        sent.append(kwargs["include"])
+        return {"rerun_batch": {"id": "b4", "run_ids": ["r4"], "changed": []}}
+
+    monkeypatch.setattr(Client, "get_run_downstream", lambda *_: tree)
+    monkeypatch.setattr(Client, "rerun_batch", rerun_batch)
+    # nothing listens here so nothing else can reach a server
+    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
+    argv = ["apsis", "rerun", "r1", "--downstream", "not-succeeded", "--yes"]
+    monkeypatch.setattr("sys.argv", argv)
+
+    apsis.cli.main()
+
+    assert sent == [[{"job_id": "load", "args": {"date": "2026-01-02"}}]]

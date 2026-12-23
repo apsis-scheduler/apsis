@@ -484,28 +484,31 @@ async def run_start(request, run_id):
     return response_json({})
 
 
-def _parse_rerun_batch(body: dict) -> tuple[str, set[Instance], bool]:
-    """Returns the choice, left out instances, and whether to rerun the run of a batch request."""
+def _parse_rerun_batch(body: dict) -> tuple[str, set[Instance] | None, bool]:
+    """Returns the choice, included instances, and whether to rerun the run of a batch request."""
     with check_schema(body) as pop:
         choice = pop("downstream")
-        exclude = pop("exclude", default=[])
+        include = pop("include", default=None)
         rerun_root = pop("rerun_root", default=True)
         if choice not in CHOICES:
             raise ValueError(f"unknown downstream choice: {choice}")
         if not isinstance(rerun_root, bool):
             raise ValueError("rerun_root must be a boolean")
-        if not (
-            isinstance(exclude, list)
-            and all(
-                isinstance(e, dict)
-                and e.keys() == {"job_id", "args"}
-                and isinstance(e["job_id"], str)
-                and isinstance(e["args"], dict)
-                for e in exclude
-            )
-        ):
-            raise ValueError("exclude must be a list of objects with job_id and args")
-        return choice, {Instance(e["job_id"], e["args"]) for e in exclude}, rerun_root
+        # a null include is rejected rather than rerunning everything
+        if "include" in body:
+            if not (
+                isinstance(include, list)
+                and all(
+                    isinstance(i, dict)
+                    and i.keys() == {"job_id", "args"}
+                    and isinstance(i["job_id"], str)
+                    and isinstance(i["args"], dict)
+                    for i in include
+                )
+            ):
+                raise ValueError("include must be a list of objects with job_id and args")
+            include = {Instance(i["job_id"], i["args"]) for i in include}
+        return choice, include, rerun_root
 
 
 @API.route("/runs/<run_id>/rerun", methods={"POST"})
@@ -524,9 +527,9 @@ async def run_rerun(request, run_id):
         return error("request body must be a JSON object", 400)
     if "downstream" in body:
         try:
-            choice, excluded, rerun_root = _parse_rerun_batch(body)
+            choice, include, rerun_root = _parse_rerun_batch(body)
             batch = await state.rerun_batch(
-                run, choice, excluded=excluded, rerun_root=rerun_root, user=request.ctx.user
+                run, choice, include=include, rerun_root=rerun_root, user=request.ctx.user
             )
         except (SchemaError, RunError) as exc:
             return error(str(exc), 400)

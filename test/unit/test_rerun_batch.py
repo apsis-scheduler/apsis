@@ -87,9 +87,37 @@ async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> N
     assert batch.changed == [Instance("b", {})]
     assert _job_runs(apsis, "b") == b_runs
     assert apsis.run_store.get(new_c)[1].conds == [Dependency("b")]
-    assert "not rerunning b(), its newest run isn't the one in the tree" in run_log(apsis, new_a)
+    assert "not rerunning b(), it can't be rerun now" in run_log(apsis, new_a)
     not_pinned = "dependency on b() not pinned, it has no new run before this one"
     assert not_pinned in run_log(apsis, new_c)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "include, succeeded, rerun, left",
+    [
+        # b succeeded, so not-succeeded leaves it out, which doesn't stop c
+        ("bc", "b", "ac", "b"),
+        # b isn't named and didn't succeed, so c is missing its parent
+        ("c", "", "a", "c"),
+        # there's no d or e in the tree
+        ("bde", "", "ab", "de"),
+    ],
+)
+async def test_named_instance_not_rerun(
+    tmp_path: Path, include: str, succeeded: str, rerun: str, left: str
+) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    if succeeded:
+        await apsis.mark(b, State.success)
+
+    batch = await apsis.rerun_batch(a, "not-succeeded", include={Instance(j, {}) for j in include})
+
+    assert [apsis.run_store.get(r)[1].inst.job_id for r in batch.run_ids] == list(rerun)
+    assert batch.changed == [Instance(j, {}) for j in left]
+    log = run_log(apsis, batch.run_ids[0])
+    assert all(f"not rerunning {j}(), it can't be rerun now" in log for j in left)
     await apsis.shut_down()
 
 
@@ -190,5 +218,5 @@ def test_print_changed() -> None:
 
     assert capture.get().splitlines() == [
         "rerun batch b4: r4",
-        "not rerun, newest run isn't the one in the tree: load()",
+        "not rerunning load(), it can't be rerun now",
     ]

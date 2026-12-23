@@ -766,7 +766,7 @@ class Apsis:
         run: Run,
         choice: str,
         *,
-        excluded: Set[Instance] = frozenset(),
+        include: Set[Instance] | None = None,
         rerun_root: bool = True,
         user: str | None = None,
     ) -> Batch:
@@ -774,8 +774,8 @@ class Apsis:
         Reruns `run` and the downstream instances a `choice` rerun includes,
         each new run waiting on the new runs upstream of it.
 
-        :param excluded:
-          Downstream instances to leave out.
+        :param include:
+          The only downstream instances that may be rerun, or `None` for all.
         :param rerun_root:
           If false, rerun only the downstream instances.
         :raise RunError:
@@ -783,6 +783,7 @@ class Apsis:
         """
         tree = await get_tree(self.run_store, self.jobs, self.cfg, run)
         root, *downstream = tree.nodes
+        excluded = set() if include is None else {n.inst for n in downstream} - include
         left_out = get_left_out(tree.nodes, choice, excluded)
         included = [n for n in downstream if n.inst not in left_out]
         # the root goes first even if it depends on itself
@@ -791,7 +792,8 @@ class Apsis:
         # taken before yielding since an expected run may start while creating
         judged = {n.inst: n.newest_unexpected.run_id for n in included}
 
-        batch = Batch()
+        # named but left out or not in the tree
+        batch = Batch(changed=sorted((include or set()) - insts))
         header = {}
         created = {}
         try:
@@ -862,9 +864,7 @@ class Apsis:
             if batch.run_ids:
                 _, first = self.run_store.get(batch.run_ids[0])
                 for inst in batch.changed:
-                    self.run_log.info(
-                        first, f"not rerunning {inst}, its newest run isn't the one in the tree"
-                    )
+                    self.run_log.info(first, f"not rerunning {inst}, it can't be rerun now")
 
         if not batch.run_ids:
             raise RunError(f"nothing to rerun downstream of {run.run_id}")

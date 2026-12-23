@@ -491,16 +491,19 @@ class Client:
         run_id: str,
         choice: str,
         *,
-        exclude: list[dict] | None = None,
+        include: list[dict] | None = None,
         rerun_root: bool = True,
     ) -> dict:
         """
         Reruns `run_id` and its downstream instances as one rerun batch.
 
-        :param exclude:
-          Instances to leave out, each with `job_id` and `args`.
+        :param include:
+          The only downstream instances that may be rerun, each with `job_id`
+          and `args`, or `None` for all.
         """
-        data = {"downstream": choice, "exclude": exclude or [], "rerun_root": rerun_root}
+        data = {"downstream": choice, "rerun_root": rerun_root}
+        if include is not None:
+            data["include"] = include
         return self.__post("/api/v1/runs", run_id, "rerun", data=data)
 
     def __schedule(self, time, job_spec, *, count=None, stop_time=None):
