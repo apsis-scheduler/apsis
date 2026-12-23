@@ -58,7 +58,7 @@ To rerun it with the instances downstream of it, as one rerun batch:
 POST /api/v1/runs/RUN-ID/rerun
 request = {
   "downstream": "not-succeeded",
-  "exclude": [{"job_id": "JOB-ID", "args": {"PARAM": "VALUE", ...}}, ...],
+  "include": [{"job_id": "JOB-ID", "args": {"PARAM": "VALUE", ...}}, ...],
   "rerun_root": true
 }
 response = {
