@@ -11,7 +11,7 @@ import pytest
 import rich.console
 
 from apsis.apsis import Apsis
-from apsis.cmdline import THEME, print_rerun_batch
+from apsis.cmdline import THEME, format_time, print_batch_tree, print_rerun_batch
 from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.config import check
 from apsis.downstream import Tree, get_tree
@@ -181,6 +181,7 @@ async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
         "run_id": a.run_id,
         "choice": "not-succeeded",
         "run_ids": [new_a, new_b],
+        "pinned": {new_b: [new_a]},
     }
 
 
@@ -336,6 +337,101 @@ async def test_pinned_unfinished_state_passed(tmp_path: Path) -> None:
 
     assert await wait is True
     await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_that_stops_waiting(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    new_a, new_b, new_c = batch.run_ids
+    _, run = apsis.run_store.get(new_a)
+
+    # the other skip takes the run while the cancel is still stopping its wait
+    run_ids, _ = await asyncio.gather(
+        apsis.cancel_batch(batch.batch_id, user="alice"), apsis.skip(run, user="bob")
+    )
+
+    assert run_ids == [new_b, new_c]
+    log = run_log(apsis, new_a)
+    assert "skipped by bob" in log
+    assert f"cancelled rerun batch {batch.batch_id} by alice" not in log
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_that_joins(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    async def add_run() -> str:
+        """Adds a scheduled run to the batch part way through the cancel, as a retry would."""
+        await _first_message(apsis, "a")
+        later = await apsis.rerun(b, time=ora.now() + 3600)
+        apsis.add_to_batch(batch.batch_id, later.run_id)
+        return later.run_id
+
+    later, run_ids = await asyncio.gather(add_run(), apsis.cancel_batch(batch.batch_id))
+
+    assert run_ids == [*batch.run_ids, later]
+    assert apsis.run_store.get(later)[1].state == State.skipped
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_batch_without_pins_listing_a_missing_run(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    later = await apsis.rerun(b, time=ora.now() + 3600)
+    apsis.add_to_batch(batch.batch_id, later.run_id)
+    apsis.add_to_batch(batch.batch_id, "r999")
+    # a batch from before pins were recorded
+    _, first = apsis.run_store.get(batch.run_ids[0])
+    del first.meta["rerun_batch"]["pinned"]
+    apsis.run_store.update(first, ora.now())
+    listed = [*batch.run_ids, later.run_id]
+
+    read = apsis.get_batch(batch.batch_id)
+
+    assert [(r["run_id"], r["pinned"]) for r in read["runs"]] == [(r, []) for r in listed]
+    assert read["counts"] == {"waiting": 3, "scheduled": 1}
+    assert await apsis.cancel_batch(batch.batch_id) == listed
+    await apsis.shut_down()
+
+
+def test_print_batch_tree() -> None:
+    con = rich.console.Console(theme=THEME)
+    time = "2026-01-01T12:00:00Z"
+    runs = [
+        {"run_id": run_id, "job_id": job_id, "args": {}, "state": "success", "pinned": pinned}
+        for run_id, job_id, pinned in (
+            # r2 isn't listed
+            ("r4", "a", ["r2"]),
+            ("r5", "b", ["r4"]),
+            ("r6", "c", ["r4", "r5"]),
+            ("r7", "d", []),
+        )
+    ]
+    batch = {
+        "id": "b4",
+        "user": "alice",
+        "time": time,
+        "run_id": "r1",
+        "choice": "always",
+        "runs": runs,
+        "counts": {"success": 4},
+    }
+
+    with con.capture() as capture:
+        print_batch_tree(batch, con)
+
+    assert capture.get().splitlines() == [
+        f"rerun batch b4: always rerun of r1 by alice at {format_time(time)}",
+        "4 success",
+        "[+] r4 a() success  waits on r2",
+        "  [+] r5 b() success",
+        "  [+] r6 c() success  also waits on r5",
+        "[+] r7 d() success",
+    ]
 
 
 def test_print_changed() -> None:

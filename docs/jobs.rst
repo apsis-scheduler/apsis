@@ -223,7 +223,8 @@ earlier in its list is skipped only once it gets to the pinned wait.  A retry of
 a run in a batch stays in the batch.  Other conditions stay as they are, and the
 run keeps its pinned waits through a jobs reload or a restart for as long as its
 job has the dependency.  Instances in a dependency cycle are left out of a batch
-and can be rerun one at a time.
+and can be rerun one at a time.  `apsis batch BATCH-ID` shows a batch, and with
+`--cancel` skips its runs that are still scheduled or waiting.
 
 
 .. _binding:

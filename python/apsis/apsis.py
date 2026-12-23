@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 from collections.abc import Mapping, Sequence, Set
 from functools import partial
 import gc
@@ -10,6 +11,7 @@ from ora import now, Time
 import resource
 import sys
 import traceback
+import ujson
 
 from . import procstar
 from .actions import Action
@@ -857,14 +859,14 @@ class Apsis:
                         "choice": choice,
                         "run_ids": [],
                     }
-                # save the list after each run so a hard stop can't lose it
-                self.add_to_batch(batch.batch_id, new_run.run_id, header)
-
                 conds = new_run.conds or []
                 # each pinned run once, in order
                 waits = list(
                     dict.fromkeys(c.run_id for c in conds if isinstance(c, PinnedDependency))
                 )
+                # save the list after each run so a hard stop can't lose it
+                self.add_to_batch(batch.batch_id, new_run.run_id, header, pinned=waits)
+
                 msg = f"in rerun batch {batch.batch_id}"
                 if waits:
                     msg += f", waits on {', '.join(waits)}"
@@ -884,18 +886,70 @@ class Apsis:
                 for inst in batch.changed:
                     self.run_log.info(first, f"not rerunning {inst}, it can't be rerun now")
 
-    def add_to_batch(self, batch_id: str, run_id: str, header: dict | None = None) -> None:
-        """Adds `run_id` to the run list of rerun batch `batch_id`, saving a new `header` first."""
+    def add_to_batch(
+        self, batch_id: str, run_id: str, header: dict | None = None, *, pinned: Sequence[str] = ()
+    ) -> None:
+        """Adds `run_id`, pinned to `pinned`, to batch `batch_id`, saving a new `header` first."""
         try:
             # get the first run each time since it may have finished and changed
-            _, first = self.run_store.get(f"r{batch_id.removeprefix('b')}")
+            first = self.__get_batch_first(batch_id)
         except LookupError:
             log.warning(f"no first run of rerun batch {batch_id}, not listing {run_id}")
             return
         if header is not None:
             first.meta["rerun_batch"] = header
         first.meta["rerun_batch"]["run_ids"].append(run_id)
+        if pinned:
+            first.meta["rerun_batch"].setdefault("pinned", {})[run_id] = list(pinned)
         self.run_store.update(first, now())
+
+    def __get_batch_first(self, batch_id: str) -> Run:
+        """Returns the first run of rerun batch `batch_id`, whose number is in the ID."""
+        _, first = self.run_store.get(f"r{batch_id.removeprefix('b')}")
+        return first
+
+    def __get_batch_header(self, batch_id: str) -> dict:
+        """Returns the header of rerun batch `batch_id`, raising `LookupError` if there is none."""
+        header = self.__get_batch_first(batch_id).meta.get("rerun_batch", {})
+        if header.get("id") != batch_id:
+            raise LookupError(f"no rerun batch {batch_id}")
+        return header
+
+    def get_batch(self, batch_id: str) -> dict:
+        """Returns the header, runs, and state counts of rerun batch `batch_id`."""
+        header = self.__get_batch_header(batch_id)
+        pinned = header.get("pinned", {})
+        summaries = self.run_store.get_summaries(header["run_ids"])
+        runs = [ujson.loads(s)["run_summary"] for s in summaries]
+        return {
+            **{k: header[k] for k in ("id", "user", "time", "run_id", "choice")},
+            "runs": [r | {"pinned": pinned.get(r["run_id"], [])} for r in runs],
+            "counts": Counter(r["state"] for r in runs),
+        }
+
+    async def cancel_batch(self, batch_id: str, *, user: str | None = None) -> list[str]:
+        """Skips the scheduled and waiting runs of rerun batch `batch_id` and returns their IDs."""
+        skipped = []
+        visited = 0
+        # read the list again each time round to include runs that join while this yields
+        while visited < len(run_ids := self.__get_batch_header(batch_id)["run_ids"]):
+            run_id = run_ids[visited]
+            visited += 1
+            # don't stall the scheduler on a large batch
+            await asyncio.sleep(0)
+            try:
+                _, run = self.run_store.get(run_id)
+            except LookupError:
+                # the run is gone, like an archived one
+                continue
+            try:
+                await self.skip(run, user=user)
+            except RunError:
+                # not scheduled or waiting
+                continue
+            self.run_log.info(run, by_user(f"cancelled rerun batch {batch_id}", user))
+            skipped.append(run_id)
+        return skipped
 
     async def stop_run(self, run, *, user: str | None = None):
         """

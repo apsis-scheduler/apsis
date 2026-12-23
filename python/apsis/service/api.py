@@ -606,6 +606,24 @@ async def run_mark(request, run_id, state):
     return response_json({})
 
 
+@API.route("/rerun_batches/<batch_id>", methods={"GET"})
+async def rerun_batch(request: sanic.Request, batch_id: str) -> sanic.HTTPResponse:
+    try:
+        batch = request.app.apsis.get_batch(batch_id)
+    except LookupError:
+        return error(f"unknown rerun batch {batch_id}", 404)
+    return response_json(batch)
+
+
+@API.route("/rerun_batches/<batch_id>/cancel", methods={"POST"})
+async def rerun_batch_cancel(request: sanic.Request, batch_id: str) -> sanic.HTTPResponse:
+    try:
+        run_ids = await request.app.apsis.cancel_batch(batch_id, user=request.ctx.user)
+    except LookupError:
+        return error(f"unknown rerun batch {batch_id}", 404)
+    return response_json({"run_ids": run_ids})
+
+
 @API.route("/runs/<run_id>/dependencies")
 async def run_dependencies(request, run_id):
     apsis = request.app.apsis

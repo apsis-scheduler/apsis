@@ -288,7 +288,7 @@ async def test_retry_batch_list_exception_keeps_retry():
         new_run.run_id = "r1"
         return new_run
 
-    def add_to_batch(batch_id, run_id):
+    def add_to_batch(batch_id, run_id, **kw_args):
         raise RuntimeError("database is locked")
 
     apsis.rerun = rerun

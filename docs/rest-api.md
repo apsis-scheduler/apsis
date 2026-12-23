@@ -106,6 +106,67 @@ accepts.
 reruns it, sending as `include` the instances the printed tree includes.
 `--yes` skips the question, and `--downstream-only` leaves RUN-ID out.
 
+### Read a rerun batch
+
+To read a rerun batch:
+```
+GET /api/v1/rerun_batches/BATCH-ID
+response = {
+  "id": "bN",
+  "user": "USER",
+  "time": "TIME",
+  "run_id": "RUN-ID",
+  "choice": "not-succeeded",
+  "runs": [
+    {
+      "job_id": "JOB-ID",
+      "args": {"PARAM": "VALUE", ...},
+      "run_id": "RUN-ID",
+      "state": "waiting",
+      "times": {"schedule": "TIME", ...},
+      "labels": ["LABEL", ...],
+      "dependencies": [["JOB-ID", {"PARAM": "VALUE", ...}], ...],
+      "pinned": ["RUN-ID", ...]
+    },
+    ...
+  ],
+  "counts": {"STATE": COUNT, ...}
+}
+```
+
+- `user`, `time`, `run_id`, and `choice` are those of the request that created
+  the batch.  `user` is null if unknown.
+- `runs` are the batch's runs in the order they joined it, including automatic
+  retries.  Each is a run summary, as in the runs list, with `pinned`, the runs
+  it is pinned to wait on.  `dependencies` is left out of a run that has none.
+  A run with no stored summary is left out.
+- `pinned` is also empty for a run that joined its batch before Apsis recorded
+  what runs are pinned to.
+- `counts` is the number of `runs` in each state.
+- A BATCH-ID that doesn't name a rerun batch is a 404.
+
+### Cancel a rerun batch
+
+To skip the runs of a rerun batch that are still scheduled or waiting:
+```
+POST /api/v1/rerun_batches/BATCH-ID/cancel
+response = {"run_ids": ["RUN-ID", ...]}
+```
+
+- `run_ids` are the runs this request skipped.  It is empty if nothing was left
+  to skip.
+- Runs that are starting, running, or stopping are left alone.  If one of them
+  fails after the request, its automatic retry isn't cancelled.
+- A run waiting on a skipped run may skip by itself before the request reaches
+  it, and then it isn't in `run_ids`.
+- Runs that join the batch while the request is running, like retries, are
+  skipped too.
+- Each skipped run's log names the user and the batch.
+- A BATCH-ID that doesn't name a rerun batch is a 404.
+
+`apsis batch BATCH-ID` prints the batch as a tree.  With `--cancel` it then asks
+to confirm and skips the runs, and `--yes` skips the question.
+
 ### Downstream tree of a run
 
 To list the job instances, a job and its args, downstream of a run through

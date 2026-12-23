@@ -7,6 +7,7 @@ import asyncio
 import logging
 from ora import now, Time
 import random
+import rich.console
 import rich.prompt
 import sys
 import ujson
@@ -46,6 +47,11 @@ def main():
         elif format == "yaml":
             yaml.dump(obj, sys.stdout)
 
+    def confirm(question: str, console: rich.console.Console) -> None:
+        """Asks `question` and exits unless the answer is yes."""
+        if not rich.prompt.Confirm.ask(question, console=console, default=False):
+            raise SystemExit(1)
+
     # -------------------------------------------------------------
     # top-level argument parser
 
@@ -82,6 +88,31 @@ def main():
         default=False,
         help="treat CMD as shell code (concatenated)",
     )
+
+    # --- command batch -----------------------------------------------
+
+    def cmd_batch(client: apsis.service.client.Client, args: argparse.Namespace) -> None:
+        if args.yes and not args.cancel:
+            parser.error("--yes needs --cancel")
+        if args.cancel and not (args.yes or sys.stdin.isatty()):
+            parser.error("--cancel needs --yes when not on a terminal")
+        batch = client.get_rerun_batch(args.batch_id)
+        apsis.cmdline.print_batch_tree(batch, con)
+        if not args.cancel:
+            return
+        if not args.yes:
+            count = sum(batch["counts"].get(s, 0) for s in ("scheduled", "waiting"))
+            confirm(f"skip {count} scheduled and waiting runs of rerun batch {batch['id']}?", con)
+        run_ids = client.cancel_rerun_batch(args.batch_id)
+        skipped = f"skipped [run]{' '.join(run_ids)}[/]" if run_ids else "no runs to skip"
+        con.print(skipped, soft_wrap=True)
+
+    cmd = parser.add_command("batch", cmd_batch, description="Shows or cancels a rerun batch.")
+    cmd.add_argument("batch_id", metavar="BATCH-ID")
+    cmd.add_argument(
+        "--cancel", action="store_true", help="skip the batch's scheduled and waiting runs"
+    )
+    cmd.add_argument("--yes", action="store_true", help="don't ask before cancelling")
 
     # --- command: skip -----------------------------------------------
 
@@ -201,9 +232,7 @@ def main():
             if not args.yes:
                 root = "" if args.downstream_only else "the run and "
                 count = tree["counts"][args.downstream]
-                question = f"rerun {root}{count} downstream instances?"
-                if not rich.prompt.Confirm.ask(question, console=tree_con, default=False):
-                    raise SystemExit(1)
+                confirm(f"rerun {root}{count} downstream instances?", tree_con)
             # nothing downstream that the printed tree left out gets rerun
             include = [
                 {"job_id": n["job_id"], "args": n["args"]}
