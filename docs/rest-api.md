@@ -162,7 +162,8 @@ response = {"run_ids": ["RUN-ID", ...]}
   `run_ids`, so a second request may be needed.
 - Runs that join the batch while the request is running, like retries, are
   skipped too.  A request sent while the batch is still being created may miss
-  runs created after the request finishes.
+  runs created after the request finishes, and a run created while it runs may
+  skip by itself and then isn't in `run_ids`.
 - Each skipped run's log names the user and the batch.
 - A BATCH-ID that doesn't name a rerun batch is a 404.
 
