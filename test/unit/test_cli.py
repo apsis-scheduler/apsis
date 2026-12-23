@@ -10,3 +10,26 @@ def test_runs_rejects_limit_below_one(monkeypatch, capsys, limit):
         apsis.cli.main()
     assert exc.value.code == 1
     assert "--limit must be at least 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        (["r1", "--dry-run"], "--dry-run needs --downstream"),
+        (["r1", "r2", "--downstream", "always", "--dry-run"], "--downstream takes one RUN-ID"),
+        (["r1", "--downstream", "always"], "--downstream needs --dry-run"),
+    ],
+)
+def test_rerun_downstream_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    # nothing listens here so a missing refusal can't reach a server
+    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr("sys.argv", ["apsis", "rerun", *argv])
+    with pytest.raises(SystemExit) as exc:
+        apsis.cli.main()
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err

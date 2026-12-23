@@ -713,6 +713,7 @@ class RunStore:
         schedule_until: "ora.Time | str | None" = None,
         cursor: str | None = None,
         limit: int,
+        limit_lookback: bool = True,
     ) -> tuple[list["Run"], str | None]:
         """
         Returns one page of at most `limit` runs matching the filters, newest
@@ -723,6 +724,8 @@ class RunStore:
 
         :param cursor:
           A run_id; the page holds only runs below it.  None starts newest.
+        :param limit_lookback:
+          If True (default), applies lookback window. If False, queries all runs.
         :return:
           `runs, next_cursor` where `runs` holds at most `limit` runs newest
           first and `next_cursor` is the run_id for the next page, or None on
@@ -735,7 +738,7 @@ class RunStore:
             since=since,
             args=None,
             with_args=with_args,
-            limit_lookback=True,
+            limit_lookback=limit_lookback,
             schedule_since=schedule_since,
             schedule_until=schedule_until,
         )

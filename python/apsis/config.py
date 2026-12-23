@@ -1,4 +1,5 @@
 import logging
+import math
 from pathlib import Path
 import warnings
 from ruamel.yaml import YAML
@@ -12,6 +13,11 @@ log = logging.getLogger(__name__)
 
 RERUN_VALUES = ("always", "not-succeeded", "never")
 RERUN_JOB_DEFAULT = "not-succeeded"
+# seconds before and after the root run that the downstream tree looks at
+RERUN_WINDOW_BEFORE = 3 * 86400
+RERUN_WINDOW_AFTER = 7 * 86400
+# most downstream instances in the tree
+RERUN_MAX_RUNS = 500
 
 # -------------------------------------------------------------------------------
 
@@ -68,6 +74,20 @@ def check(cfg, base_path: Path):
     if rerun_default not in RERUN_VALUES:
         raise ValueError(f"rerun.job_default must be one of {', '.join(RERUN_VALUES)}")
     set_cfg(cfg, "rerun.job_default", rerun_default)
+    _check_duration("rerun.downstream.window_before")
+    _check_duration("rerun.downstream.window_after")
+    for path, default in (
+        ("rerun.downstream.window_before", RERUN_WINDOW_BEFORE),
+        ("rerun.downstream.window_after", RERUN_WINDOW_AFTER),
+    ):
+        duration = get_cfg(cfg, path, default)
+        if duration is None:
+            set_cfg(cfg, path, default)
+        elif not math.isfinite(duration):
+            raise ValueError(f"{path} must be finite: {duration}")
+    max_runs = get_cfg(cfg, "rerun.downstream.max_runs", RERUN_MAX_RUNS)
+    if not isinstance(max_runs, int) or isinstance(max_runs, bool) or max_runs < 1:
+        raise ValueError("rerun.downstream.max_runs must be a positive integer")
 
     _check_duration("waiting.max_time")
     _check_duration("procstar.agent.connection.start_timeout")

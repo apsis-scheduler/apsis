@@ -30,6 +30,10 @@ config file.
 
     rerun:
       job_default: not-succeeded
+      downstream:
+        window_before: 3 days   # duration
+        window_after: 7 days    # duration
+        max_runs: 500
 
     schedule:
       since: null               # now, or YYYY-MM-DDTHH:MM:SSZ
@@ -122,6 +126,15 @@ Rerun
 ``rerun.job_default`` is the ``rerun`` value of a job that doesn't set one, and
 must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
 ``not-succeeded``.  See :doc:`jobs` for what each value means.
+
+The downstream tree of a run lists the job instances, a job and its args, that
+depend on it.  It only looks at runs whose schedule time is from
+``rerun.downstream.window_before`` before to ``rerun.downstream.window_after``
+after the schedule time of the run asked about.  Both are durations, which
+default to three days and seven days.
+
+``rerun.downstream.max_runs`` is the most instances the tree lists below the run,
+and defaults to 500.  A larger tree is cut short and says so.
 
 
 Schedule

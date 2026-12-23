@@ -12,6 +12,7 @@ import ujson
 import yaml
 
 import apsis.cmdline
+import apsis.downstream
 import apsis.jobs
 import apsis.lib.argparse
 import apsis.lib.itr
@@ -177,6 +178,20 @@ def main():
     # --- command: rerun ----------------------------------------------
 
     def cmd_rerun(client, args):
+        if args.downstream is not None:
+            if len(args.run_id) > 1:
+                parser.error("--downstream takes one RUN-ID")
+            if not args.dry_run:
+                parser.error("--downstream needs --dry-run, it can't create runs yet")
+            tree = client.get_run_downstream(args.run_id[0])
+            if args.format is None:
+                apsis.cmdline.print_downstream(tree, args.downstream, con)
+            else:
+                dump_format(tree, args.format)
+            return
+        if args.dry_run:
+            parser.error("--dry-run needs --downstream")
+
         runs = [client.rerun(r) for r in args.run_id]
         for run in runs:
             if args.format is None:
@@ -186,6 +201,17 @@ def main():
 
     cmd = parser.add_command("rerun", cmd_rerun, description="Reruns a failed (or error) run.")
     cmd.add_argument("run_id", metavar="RUN-ID ...", nargs="+")
+    cmd.add_argument(
+        "--downstream",
+        metavar="CHOICE",
+        choices=apsis.downstream.CHOICES,
+        help="rerun downstream runs too [not-succeeded, always]",
+    )
+    cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show the downstream tree without rerunning anything",
+    )
     add_dump_format_option(cmd)
 
     # --- command: run ------------------------------------------------

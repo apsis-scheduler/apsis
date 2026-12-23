@@ -1,6 +1,8 @@
+from collections import defaultdict
 from ora import Time, Daytime, NonexistentDateDaytime, now, get_display_time_zone
 import rich.box
 import rich.console
+from rich.markup import escape
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -12,6 +14,7 @@ import apsis.lib.memo
 import apsis.lib.parse
 import apsis.lib.py
 import apsis.lib.string
+from apsis.runs import Instance
 
 # -------------------------------------------------------------------------------
 
@@ -267,6 +270,54 @@ def print_runs(runs, con, *, arg_style="separate"):
 
     con.print(table)
     con.print()
+
+
+# downstream left out reasons printed differently from their json values
+LEFT_OUT_TEXT = {"in-flight": "in flight", "never": "rerun: never"}
+
+
+def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None:
+    """
+    Prints a downstream tree from the API as rerun with `choice`.
+    """
+    children = defaultdict(list)
+    for node in tree["instances"]:
+        parent = node["parents"][0]
+        children[Instance(parent["job_id"], parent["args"])].append(node)
+
+    # depth first so each instance prints under its tree parent
+    stack = [tree["root"]]
+    while stack:
+        node = stack.pop()
+        line = f"[run]{' '.join(node['run_ids'])}[/] {format_instance(node)} {node['state']}"
+        if node["state_reason"] is not None:
+            line += f": {escape(node['state_reason'])}"
+        left_out = node.get("choices", {}).get(choice)
+        if left_out is not None and not left_out["included"]:
+            if left_out["parent"] is None:
+                why = LEFT_OUT_TEXT.get(left_out["reason"], left_out["reason"])
+            else:
+                why = f"needs {format_instance(left_out['parent'])}, which isn't being rerun"
+            line += f"  [warning]left out, {why}[/]"
+        if len(node["parents"]) > 1:
+            line += f"  also depends on {', '.join(map(format_instance, node['parents'][1:]))}"
+        indent = Text("  " * node["depth"])
+        con.print(
+            indent + STATE_SYM[node["state"]] + " " + Text.from_markup(line),
+            soft_wrap=True,
+        )
+        stack.extend(reversed(children[Instance(node["job_id"], node["args"])]))
+
+    total = len(tree["instances"])
+    counts = tree["counts"]
+    other = next(c for c in counts if c != choice)
+    con.print(
+        f"{counts[choice]} of {total} downstream instances would be rerun with {choice},"
+        f" {counts[other]} with {other}",
+        soft_wrap=True,
+    )
+    if tree["truncated"]:
+        con.print(f"the tree is cut short at {total} downstream instances", soft_wrap=True)
 
 
 def print_api_error(err, con):
