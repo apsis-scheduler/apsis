@@ -153,14 +153,16 @@ POST /api/v1/rerun_batches/BATCH-ID/cancel
 response = {"run_ids": ["RUN-ID", ...]}
 ```
 
-- `run_ids` are the runs this request skipped.  It is empty if nothing was left
-  to skip.
+- The newest runs are skipped first, and an automatic retry counts as old as the
+  run it retries.  `run_ids` lists every run this request skipped, in that
+  order.  It is empty if nothing was left to skip.
 - Runs that are starting, running, or stopping are left alone.  If one of them
   fails after the request, its automatic retry isn't cancelled.
-- A run waiting on a skipped run may skip by itself before the request reaches
-  it, and then it isn't in `run_ids`.
+- A run the scheduler is starting at that moment is left alone and isn't in
+  `run_ids`, so a second request may be needed.
 - Runs that join the batch while the request is running, like retries, are
-  skipped too.
+  skipped too.  A request sent while the batch is still being created may miss
+  runs created after the request finishes.
 - Each skipped run's log names the user and the batch.
 - A BATCH-ID that doesn't name a rerun batch is a 404.
 

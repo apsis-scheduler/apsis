@@ -15,7 +15,7 @@ from apsis.cmdline import THEME, format_time, print_batch_tree, print_rerun_batc
 from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.config import check
 from apsis.downstream import Tree, get_tree
-from apsis.jobs import InMemoryJobs, Jobs, jso_to_job
+from apsis.jobs import InMemoryJobs, Jobs, Retry, jso_to_job
 from apsis.runs import Instance, Run
 from apsis.sqlite import SqliteDB
 from apsis.states import State
@@ -26,12 +26,12 @@ from test.unit.test_refresh import run_log
 NO_OP = {"type": "no-op"}
 
 
-def _chain(b_program: dict = NO_OP) -> InMemoryJobs:
-    """Returns jobs a, b which depends on a, and c which depends on b."""
+def _chain(b_program: dict = NO_OP, c_upstream: str = "b") -> InMemoryJobs:
+    """Returns jobs a, b which depends on a, and c which depends on `c_upstream`."""
     conds = {
         "a": (NO_OP, {"type": "const", "value": False}),
         "b": (b_program, {"type": "dependency", "job_id": "a"}),
-        "c": (NO_OP, {"type": "dependency", "job_id": "b"}),
+        "c": (NO_OP, {"type": "dependency", "job_id": c_upstream}),
     }
     return InMemoryJobs(
         [jso_to_job({"program": dict(p), "condition": [c]}, j) for j, (p, c) in conds.items()]
@@ -341,18 +341,24 @@ async def test_pinned_unfinished_state_passed(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_cancel_run_that_stops_waiting(tmp_path: Path) -> None:
-    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
     batch = await apsis.rerun_batch(a, "not-succeeded")
     new_a, new_b, new_c = batch.run_ids
-    _, run = apsis.run_store.get(new_a)
+    _, run = apsis.run_store.get(new_c)
+    newest = await apsis.rerun(b, time=ora.now() + 3600)
+    apsis.add_to_batch(batch.batch_id, newest.run_id)
+
+    async def skip() -> None:
+        """Skips the run the cancel is about to skip."""
+        # the cancel skips the newest run first and new_c next
+        await _first_message(apsis, "b")
+        await apsis.skip(run, user="bob")
 
     # the other skip takes the run while the cancel is still stopping its wait
-    run_ids, _ = await asyncio.gather(
-        apsis.cancel_batch(batch.batch_id, user="alice"), apsis.skip(run, user="bob")
-    )
+    _, run_ids = await asyncio.gather(skip(), apsis.cancel_batch(batch.batch_id, user="alice"))
 
-    assert run_ids == [new_b, new_c]
-    log = run_log(apsis, new_a)
+    assert run_ids == [newest.run_id, new_b, new_a]
+    log = run_log(apsis, new_c)
     assert "skipped by bob" in log
     assert f"cancelled rerun batch {batch.batch_id} by alice" not in log
     await apsis.shut_down()
@@ -365,15 +371,140 @@ async def test_cancel_run_that_joins(tmp_path: Path) -> None:
 
     async def add_run() -> str:
         """Adds a scheduled run to the batch part way through the cancel, as a retry would."""
-        await _first_message(apsis, "a")
+        await _first_message(apsis, "c")
         later = await apsis.rerun(b, time=ora.now() + 3600)
         apsis.add_to_batch(batch.batch_id, later.run_id)
         return later.run_id
 
     later, run_ids = await asyncio.gather(add_run(), apsis.cancel_batch(batch.batch_id))
 
-    assert run_ids == [*batch.run_ids, later]
+    assert run_ids == [*batch.run_ids[::-1], later]
     assert apsis.run_store.get(later)[1].state == State.skipped
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_fan_out(tmp_path: Path) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+    # b and c both depend on a
+    apsis.jobs = Jobs(_chain(c_upstream="a"), db.job_db)
+    # the tree is read from runs, so c needs one that depends on a
+    await apsis.skip(await apsis.schedule(None, Instance("c", {})))
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    new_a, new_b, new_c = batch.run_ids
+
+    run_ids = await apsis.cancel_batch(batch.batch_id, user="alice")
+
+    assert run_ids == [new_c, new_b, new_a]
+    for run_id in run_ids:
+        assert f"cancelled rerun batch {batch.batch_id} by alice" in run_log(apsis, run_id)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_batch_with_a_pending_retry(tmp_path: Path) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+    failing = {"type": "no-op", "success": False}
+    jobs = [
+        jso_to_job({"program": program, "condition": [cond]}, job_id)
+        for job_id, program, cond in (
+            ("a", dict(NO_OP), {"type": "const", "value": False}),
+            ("b", failing, {"type": "dependency", "job_id": "a"}),
+            ("c", dict(NO_OP), {"type": "dependency", "job_id": "b"}),
+            ("d", dict(NO_OP), {"type": "dependency", "job_id": "c"}),
+        )
+    ]
+    jobs[1].retry = Retry(1, 300)
+    apsis.jobs = Jobs(InMemoryJobs(jobs), db.job_db)
+    await apsis.skip(await apsis.schedule(None, Instance("d", {})))
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    new_a, new_b, new_c, new_d = batch.run_ids
+    # b fails once a runs, and its retry joins the batch
+    with apsis.run_store.publisher.subscription(
+        predicate=lambda m: m.job_id == "b" and m.state == State.scheduled
+    ) as sub:
+        await apsis.start(apsis.run_store.get(new_a)[1])
+        await anext(sub)
+    retry = db.run_db.get(new_a).meta["rerun_batch"]["run_ids"][-1]
+
+    run_ids = await apsis.cancel_batch(batch.batch_id, user="alice")
+
+    assert run_ids == [new_d, new_c, retry]
+    for run_id in run_ids:
+        assert f"cancelled rerun batch {batch.batch_id} by alice" in run_log(apsis, run_id)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_being_started(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    later = await apsis.rerun(b, time=ora.now() + 3600)
+    apsis.add_to_batch(batch.batch_id, later.run_id)
+    # off the schedule but not started, as the scheduled loop leaves a due run
+    apsis.scheduled.unschedule(later)
+
+    run_ids = await apsis.cancel_batch(batch.batch_id)
+
+    assert run_ids == batch.run_ids[::-1]
+    assert apsis.run_store.get(later.run_id)[1].state == State.scheduled
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_that_starts_after_being_read(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    later, newest = [await apsis.rerun(b, time=ora.now() + 3600) for _ in range(2)]
+    for run in (later, newest):
+        apsis.add_to_batch(batch.batch_id, run.run_id)
+
+    async def start() -> None:
+        """Starts a run after the cancel has read it and before it skips it."""
+        # the cancel reads every run and then skips the newest first
+        await _first_message(apsis, "b")
+        await apsis.start(later)
+
+    _, run_ids = await asyncio.gather(start(), apsis.cancel_batch(batch.batch_id))
+
+    assert run_ids == [newest.run_id, later.run_id, *batch.run_ids[::-1]]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancel_batch_whose_first_run_is_archived(tmp_path: Path) -> None:
+    apsis, db, (a, b, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    async def add_and_archive() -> str:
+        """Adds a run during the cancel, and archives the first run once it's skipped."""
+        await _first_message(apsis, "c")
+        later = await apsis.rerun(b, time=ora.now() + 3600)
+        apsis.add_to_batch(batch.batch_id, later.run_id)
+        await _first_message(apsis, "a")
+        db.archive(tmp_path / "archive.db", [batch.run_ids[0]])
+        return later.run_id
+
+    later, run_ids = await asyncio.gather(add_and_archive(), apsis.cancel_batch(batch.batch_id))
+
+    assert run_ids == [*batch.run_ids[::-1], later]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_odd_batch_id(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    active = [r.run_id for r in apsis.run_store.get_active_runs()]
+
+    for batch_id in (f"b0{batch.batch_id[1:]}", "b" + "9" * 30):
+        with pytest.raises(LookupError):
+            apsis.get_batch(batch_id)
+        with pytest.raises(LookupError):
+            await apsis.cancel_batch(batch_id)
+
+    # no second copy of the first run was loaded
+    assert [r.run_id for r in apsis.run_store.get_active_runs()] == active
     await apsis.shut_down()
 
 
@@ -394,7 +525,7 @@ async def test_batch_without_pins_listing_a_missing_run(tmp_path: Path) -> None:
 
     assert [(r["run_id"], r["pinned"]) for r in read["runs"]] == [(r, []) for r in listed]
     assert read["counts"] == {"waiting": 3, "scheduled": 1}
-    assert await apsis.cancel_batch(batch.batch_id) == listed
+    assert await apsis.cancel_batch(batch.batch_id) == listed[::-1]
     await apsis.shut_down()
 
 

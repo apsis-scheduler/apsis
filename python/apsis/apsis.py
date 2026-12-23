@@ -8,6 +8,7 @@ import logging
 import math
 from mmap import PAGESIZE
 from ora import now, Time
+import re
 import resource
 import sys
 import traceback
@@ -562,7 +563,8 @@ class Apsis:
         Unschedules the run and sets it to the skipped state.
         """
         if run.state == State.scheduled:
-            self.scheduled.unschedule(run)
+            if not self.scheduled.unschedule(run):
+                raise RunError(f"can't skip {run.run_id}, it isn't on the schedule")
 
         elif run.state == State.waiting:
             # Cancel the waiting task.
@@ -905,7 +907,11 @@ class Apsis:
 
     def __get_batch_first(self, batch_id: str) -> Run:
         """Returns the first run of rerun batch `batch_id`, whose number is in the ID."""
-        _, first = self.run_store.get(f"r{batch_id.removeprefix('b')}")
+        # only plain numbers that fit sqlite reach the run store, so not b04
+        match = re.fullmatch(r"b([1-9][0-9]{0,17})", batch_id)
+        if match is None:
+            raise LookupError(f"no rerun batch {batch_id}")
+        _, first = self.run_store.get(f"r{match[1]}")
         return first
 
     def __get_batch_header(self, batch_id: str) -> dict:
@@ -929,26 +935,41 @@ class Apsis:
 
     async def cancel_batch(self, batch_id: str, *, user: str | None = None) -> list[str]:
         """Skips the scheduled and waiting runs of rerun batch `batch_id` and returns their IDs."""
+        run_ids = self.__get_batch_header(batch_id)["run_ids"]
         skipped = []
         visited = 0
-        # read the list again each time round to include runs that join while this yields
-        while visited < len(run_ids := self.__get_batch_header(batch_id)["run_ids"]):
-            run_id = run_ids[visited]
-            visited += 1
-            # don't stall the scheduler on a large batch
-            await asyncio.sleep(0)
+        while visited < len(run_ids):
+            new_ids = run_ids[visited:]
+            visited = len(run_ids)
+            # where each run goes in the order, which for a retry is its original's place
+            places = {}
+            for run_id in new_ids:
+                # don't stall the scheduler on a large batch
+                await asyncio.sleep(0)
+                try:
+                    _, run = self.run_store.get(run_id)
+                except LookupError:
+                    # the run is gone, like an archived one
+                    continue
+                places[run_id] = run_number(run.meta.get("retry", {}).get("original", run_id))
+            # newest first, so a run is skipped before the runs it's pinned to
+            for run_id in sorted(places, key=places.__getitem__, reverse=True):
+                await asyncio.sleep(0)
+                try:
+                    # get it again since a scheduled run read earlier may have started
+                    _, run = self.run_store.get(run_id)
+                    await self.skip(run, user=user)
+                except (LookupError, RunError):
+                    # gone, or not scheduled or waiting
+                    continue
+                self.run_log.info(run, by_user(f"cancelled rerun batch {batch_id}", user))
+                skipped.append(run_id)
+            # read the list again to include runs that joined while this yielded
             try:
-                _, run = self.run_store.get(run_id)
+                run_ids = self.__get_batch_header(batch_id)["run_ids"]
             except LookupError:
-                # the run is gone, like an archived one
-                continue
-            try:
-                await self.skip(run, user=user)
-            except RunError:
-                # not scheduled or waiting
-                continue
-            self.run_log.info(run, by_user(f"cancelled rerun batch {batch_id}", user))
-            skipped.append(run_id)
+                # the first run is gone
+                break
         return skipped
 
     async def stop_run(self, run, *, user: str | None = None):

@@ -553,7 +553,7 @@ def test_cancel_batch(tmp_path: Path) -> None:
 
         res = client.post(f"{url}/cancel")
 
-        assert res.json() == {"run_ids": [left, right]}
+        assert res.json() == {"run_ids": [right, left]}
         assert [svc.get_run(r)["state"] for r in run_ids] == ["running", "skipped", "skipped"]
         for run_id in (left, right):
             assert f"cancelled rerun batch {batch_id} by alice" in run_log(client, run_id)
@@ -604,7 +604,7 @@ def test_cli_batch(tmp_path: Path) -> None:
         assert svc.get_run(new_left)["state"] == "waiting"
 
         code, lines = _answer(svc, b"y\n", *command, "--cancel")
-        assert (code, lines) == (0, [*shown, f"{question}skipped {new_left} {new_right}"])
+        assert (code, lines) == (0, [*shown, f"{question}skipped {new_right} {new_left}"])
 
         code, out = svc.run_apsis_cmd(*command, "--cancel", "--yes")
         assert code == 0
