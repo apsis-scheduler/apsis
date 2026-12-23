@@ -11,7 +11,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
 
   div.body
     label.check
-      input.root(type="checkbox" v-model="rerunRoot")
+      input.root(type="checkbox" v-model="rerunRoot" :disabled="rootLocked")
       | Rerun this run
     div.warning(v-if="tree && tree.root.rerun === 'never'")
       | This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.
@@ -26,23 +26,29 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
         span Command
         textarea.command(v-model="edits.command" rows="3" spellcheck="false")
 
-    div.muted.status(v-if="tree === null") Reading downstream runs...
+    div.muted.status(v-if="tree === null") Reading dependents...
     div.error-message(v-else-if="tree === undefined")
-      | Couldn't read the downstream runs, so only this run can be rerun.
+      | Couldn't read the dependents, so only this run can be rerun.
     template(v-else-if="tree.instances.length > 0")
-      div.downstream.row-centered
+      div.downstream
         label.check
           input(type="checkbox" v-model="downstream")
-          | Rerun downstream
-        span.muted {{ failedCount }} failed, errored or skipped downstream
+          | Rerun dependents
 
       template(v-if="downstream")
-        fieldset(aria-label="Downstream runs to rerun")
-          label.check(v-for="option in CHOICES" :key="option.value")
-            input(type="radio" name="rerun-choice" :value="option.value" v-model="choice")
-            span.name {{ option.name }}
-            span.muted.setting rerun: {{ option.value }}
+        fieldset(aria-label="Dependents to rerun")
+          div.choice(v-for="option in CHOICES" :key="option.value")
+            label.check
+              input(type="radio" name="rerun-choice" :value="option.value" v-model="choice")
+              span.name {{ option.name }}
+            //- outside the label, so that a click on it doesn't pick the choice
+            span.tooltip.info(tabindex="0" role="img" :aria-label="option.info")
+              | ⓘ
+              span.tooltiptext {{ option.info }}
             span {{ tree.counts[option.value] }} {{ tree.counts[option.value] === 1 ? 'run' : 'runs' }}
+          div.warning.succeeded(v-if="succeededCount > 0")
+            | {{ succeededCount }} succeeded {{ succeededCount === 1 ? 'run is of a job' : 'runs are of jobs' }}
+            |  not marked rerun: always.
 
         div.truncated(v-if="tree.truncated")
           | The tree is cut short and shows {{ tree.instances.length }} instances.
@@ -67,6 +73,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                   Job(:job-id="row.job_id")
                   span.times x{{ row.members.length }}
                   div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
+              Run(v-if="newestRunId(row)" :run-id="newestRunId(row)")
               div.state
                 State(v-if="row.state" :state="row.state" name)
                 div.muted.to-rerun(v-if="!open && tickedBelow[row.key]")
@@ -80,32 +87,43 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
       div.code.value {{ value }}
 
   div.footer
-    div.error-message(v-if="error" role="alert") {{ error }}
+    div.error-message(v-if="error" role="alert")
+      BatchMessage(:message="error")
     div.actions.row-centered
       span.summary {{ summary }}
       button.cancel(:disabled="sending" @click="close") Cancel
-      button.submit(:disabled="total === 0 || sending" @click="send") Rerun {{ total }}
+      button.submit(:disabled="total === 0 || sending || held" @click="send") Rerun {{ total }}
 
 </template>
 
 <script>
-import { isEmpty, mapValues, pickBy, trimEnd } from 'lodash'
+import { isEmpty, last, mapValues, pickBy, trimEnd } from 'lodash'
 
 import * as api from '@/api'
+import BatchMessage from '@/components/BatchMessage'
 import CloseIcon from '@/components/icons/CloseIcon'
 import Job from '@/components/Job'
 import JobWithArgs from '@/components/JobWithArgs'
+import Run from '@/components/Run'
 import RunTree from '@/components/RunTree'
 import State from '@/components/State'
 import {
   clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getInclude, getReasons, getRowReasons,
-  getTicked, getTickedBelow, getTreeRows, instanceName,
+  getTicked, getTickedBelow, getTreeRows, instanceKey, instanceName,
 } from '@/downstream'
 import { showNewRun } from '@/page'
 
 const CHOICES = [
-  {value: 'not-succeeded', name: 'Failed, errored or skipped'},
-  {value: 'always', name: 'All'},
+  {
+    value: 'not-succeeded',
+    name: 'Failed',
+    info: 'Reruns the dependents that failed, errored or were skipped.',
+  },
+  {
+    value: 'everything',
+    name: 'Everything',
+    info: 'Reruns every dependent, including ones that succeeded. Jobs set to rerun: never are left out.',
+  },
 ]
 
 /**
@@ -130,14 +148,16 @@ export default {
     run: {type: Object, required: true},
     // opens with rerun downstream ticked
     rerunFailed: Boolean,
-    // whether rerun this run starts ticked
+    // whether rerun this run starts ticked, if it can be unticked
     tickRoot: {type: Boolean, default: true},
   },
 
   components: {
+    BatchMessage,
     CloseIcon,
     Job,
     JobWithArgs,
+    Run,
     RunTree,
     State,
   },
@@ -161,7 +181,8 @@ export default {
       CHOICES,
       // null until read, undefined if the read failed
       tree: null,
-      rerunRoot: this.tickRoot,
+      // the user's tick on rerun this run, which counts while the box is unlocked
+      rootTicked: this.tickRoot,
       downstream: this.rerunFailed,
       choice: CHOICES[0].value,
       // keys of the instances the user unticked
@@ -176,6 +197,20 @@ export default {
   },
 
   computed: {
+    // rerun this run can only be left out if the run's instance has succeeded
+    rootLocked() {
+      return !this.tree || this.tree.root.state !== 'success'
+    },
+
+    rerunRoot: {
+      get() {
+        return this.rootLocked || this.rootTicked
+      },
+      set(ticked) {
+        this.rootTicked = ticked
+      },
+    },
+
     instances() {
       return this.tree ? this.tree.instances : []
     },
@@ -212,8 +247,16 @@ export default {
       return getRowReasons(this.rows, getReasons(this.instances, this.choice, this.blocked))
     },
 
-    failedCount() {
-      return this.instances.filter(i => ['failure', 'error', 'skipped'].includes(i.state)).length
+    // ticked instances which succeeded and whose job isn't marked to rerun then
+    succeededCount() {
+      return this.instances.filter(i =>
+        i.state === 'success' && i.rerun !== 'always' && this.ticked.has(instanceKey(i))
+      ).length
+    },
+
+    // a page which asked for this run unticked sends nothing until the tree says if it can be
+    held() {
+      return !this.tickRoot && !this.tree
     },
 
     downstreamCount() {
@@ -238,7 +281,7 @@ export default {
       if (this.rerunRoot)
         parts.push('this run')
       if (this.downstreamCount > 0)
-        parts.push(this.downstreamCount + ' downstream')
+        parts.push(this.downstreamCount + (this.downstreamCount === 1 ? ' dependent' : ' dependents'))
       return parts.join(' + ') || 'nothing to rerun'
     },
   },
@@ -256,6 +299,16 @@ export default {
       return members.length === 1
         ? 'Rerun ' + instanceName(members[0])
         : 'Rerun ' + members.length + ' instances of ' + job_id
+    },
+
+    /**
+     * Returns the newest run of a row's instance, if the row has just one.
+     *
+     * @param {{members: {run_ids: string[]}[]}} row
+     * @returns {string|undefined}
+     */
+    newestRunId({members}) {
+      return members.length === 1 ? last(members[0].run_ids) : undefined
     },
 
     /**
@@ -481,10 +534,6 @@ h2 {
   margin-top: 12px;
 }
 
-.downstream {
-  justify-content: space-between;
-}
-
 fieldset {
   border: none;
   min-width: 0;
@@ -492,11 +541,26 @@ fieldset {
   padding: 0 0 0 3ch;
 
   .name {
-    width: 24ch;
+    width: 11ch;
+  }
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+
+  .info {
+    margin-right: 3ch;
+
+    &:focus .tooltiptext {
+      visibility: visible;
+    }
   }
 
-  .setting {
-    flex: 1;
+  // else it wraps at every word, and wider would not fit a narrow screen
+  .tooltiptext {
+    width: 24ch;
   }
 }
 
@@ -583,15 +647,24 @@ fieldset {
   }
 }
 
-// on a narrow screen the state goes under the job
+// on a narrow screen the state and the run link go under the job
 @media (max-width: 600px) {
   .tree-row {
     flex-wrap: wrap;
 
+    // leaves room for the box only, so that the rest wraps
+    .instance {
+      flex-basis: calc(100% - 5ch);
+    }
+
     .state {
-      box-sizing: border-box;
-      width: 100%;
+      order: 1;
+      width: auto;
       padding-left: 3ch;
+    }
+
+    .run-link {
+      order: 2;
     }
   }
 }

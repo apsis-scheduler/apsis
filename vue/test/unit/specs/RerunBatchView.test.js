@@ -83,10 +83,10 @@ function downstream(rootState) {
       args: ROOT.args,
       state: 'failure',
       parents: [ROOT],
-      choices: {'not-succeeded': choice, always: choice},
+      choices: {'not-succeeded': choice, everything: choice},
     }],
     truncated: false,
-    counts: {'not-succeeded': 1, always: 1},
+    counts: {'not-succeeded': 1, everything: 1},
   })
 }
 
@@ -140,7 +140,7 @@ describe('rerun batch page', () => {
     ]))
 
     expect(text(find('.title'))).toBe('Rerun batch b41')
-    expect(header()).toBe('rerun of r100 with failed, errored or skipped, started 2026-12-22 18:12:00 by someone')
+    expect(header()).toBe('rerun of r100 with failed, started 2026-12-22 18:12:00 by someone')
     expect(find('.subhead a').getAttribute('href')).toBe('/runs/r100')
     expect(all('.counts > span').map(text)).toEqual(['2 success', '1 failure', '1 skipped'])
     expect(find('.cancel')).toBe(null)
@@ -154,9 +154,9 @@ describe('rerun batch page', () => {
     expect(find('li a').getAttribute('href')).toBe('/runs/r101')
   })
 
-  test('says with all and leaves out an unknown user', async () => {
+  test('says with all marked always and leaves out an unknown user', async () => {
     await respond(batch(FINISHED, {choice: 'always', user: null}))
-    expect(header()).toBe('rerun of r100 with all, started 2026-12-22 18:12:00')
+    expect(header()).toBe('rerun of r100 with all marked always, started 2026-12-22 18:12:00')
   })
 
   test('shows a choice it does not know as it is', async () => {
@@ -404,13 +404,26 @@ describe('rerun batch page', () => {
       expect(urls()).toEqual([])
     })
 
-  test('a batch without the start instance opens on the start run, unticked', async () => {
-    const otherArgs = {...run('r101', ROOT.job_id, 'failure'), args: {date: '2026-12-04'}}
-    await respond(batch([otherArgs, run('r102', 'prices/load', 'failure')]))
-    await openPanel('failure')
+  for (const [how, state, checked, disabled] of [
+    ['unticked if that run succeeded', 'success', false, false],
+    ['ticked and locked if it did not', 'failure', true, true],
+  ])
+    test(`a batch without the start instance opens on the start run, ${how}`, async () => {
+      const otherArgs = {...run('r101', ROOT.job_id, 'failure'), args: {date: '2026-12-04'}}
+      await respond(batch([otherArgs, run('r102', 'prices/load', 'failure')]))
+      await openPanel(state)
 
-    expect(text(find('#rerun-panel-title'))).toBe('Rerun r100')
-    expect(find('input.root').checked).toBe(false)
+      expect(text(find('#rerun-panel-title'))).toBe('Rerun r100')
+      expect([find('input.root').checked, find('input.root').disabled]).toEqual([checked, disabled])
+    })
+
+  test('a panel asked to start unticked cannot send without the tree', async () => {
+    await respond(batch(FINISHED))
+    await click('.rerun-failed', 'Rerun failed')
+    await respond(startRun('failure'))
+    expect(find('.submit').disabled).toBe(true)
+    await respond(failed(500))
+    expect(find('.submit').disabled).toBe(true)
   })
 
   test('escape in the filter box of the page leaves the panel open', async () => {

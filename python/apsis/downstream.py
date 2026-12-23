@@ -21,7 +21,7 @@ from .scheduler import get_horizon
 from .states import State
 
 # ways to rerun downstream instances
-CHOICES = ("not-succeeded", "always")
+CHOICES = ("not-succeeded", "always", "everything")
 # most runs read before yielding to the event loop
 PAGE_RUNS = 200
 # most runs looked up by args before reading by schedule time instead
@@ -54,7 +54,7 @@ class Node:
         return next((r for r in reversed(self.runs) if not r.expected), None)
 
     @property
-    def _deciding_run(self) -> Run:
+    def deciding_run(self) -> Run:
         """The newest run that isn't expected, or the newest run if all are."""
         return self.newest_unexpected or self.runs[-1]
 
@@ -63,15 +63,15 @@ class Node:
         """Success if any run succeeded, else the state of the deciding run."""
         if any(r.state == State.success for r in self.runs):
             return State.success
-        return self._deciding_run.state
+        return self.deciding_run.state
 
     @property
     def in_flight(self) -> bool:
         """True if the deciding run isn't finished."""
-        return not self._deciding_run.state.finished
+        return not self.deciding_run.state.finished
 
     def to_jso(self) -> dict:
-        newest = self._deciding_run
+        newest = self.deciding_run
         return {
             **_instance_to_jso(self.inst),
             "run_ids": [r.run_id for r in self.runs],
@@ -116,7 +116,9 @@ def get_left_out(
             return "excluded"
         if node.rerun == "never":
             return "never"
-        if node.state == State.success and (choice == "not-succeeded" or node.rerun != "always"):
+        if node.state == State.success and (
+            choice == "not-succeeded" or (choice == "always" and node.rerun != "always")
+        ):
             return "succeeded"
         if node.inst not in ordered or node.inst in above:
             return "cycle"
@@ -367,6 +369,9 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
         rerun = None
 
     root_runs = root_insts.get(run.inst, [])
+    # a window read may miss runs so look them up by args, which is cached if already done
+    if grouped := await load(run.inst.job_id, args):
+        root_runs = grouped[0].get(run.inst, root_runs)
     if run not in root_runs:
         # the run asked about is always listed
         root_runs = sorted([*root_runs, run], key=lambda r: run_number(r.run_id))

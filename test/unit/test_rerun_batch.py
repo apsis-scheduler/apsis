@@ -17,7 +17,7 @@ from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.config import check
 from apsis.downstream import Tree, get_tree
 from apsis.jobs import InMemoryJobs, Jobs, Retry, jso_to_job
-from apsis.runs import Instance, Run
+from apsis.runs import Instance, Run, RunError
 from apsis.sqlite import SqliteDB
 from apsis.states import State
 from test.unit.test_refresh import run_log
@@ -40,14 +40,14 @@ def _chain(b_program: dict = NO_OP, c_upstream: str = "b") -> InMemoryJobs:
 
 
 async def _make_apsis(tmp_path: Path) -> tuple[Apsis, SqliteDB, list[Run]]:
-    """Returns an apsis with a waiting run of a and skipped runs of b and c."""
+    """Returns an apsis with skipped runs of a, b and c."""
     db_path = tmp_path / "apsis.db"
     SqliteDB.create(db_path)
     db = SqliteDB.open(db_path)
     cfg = check({"job_dir": str(tmp_path), "database": str(db_path)}, tmp_path)
     apsis = Apsis(cfg, _chain(), db)
     runs = [await apsis.schedule(None, Instance(j, {})) for j in "abc"]
-    for run in runs[1:]:
+    for run in runs:
         await apsis.skip(run)
     return apsis, db, runs
 
@@ -121,6 +121,71 @@ async def test_named_instance_not_rerun(
     assert batch.changed == [Instance(j, {}) for j in left]
     log = run_log(apsis, batch.run_ids[0])
     assert all(f"not rerunning {j}(), it can't be rerun now" in log for j in left)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_run_of_the_scheduler_does_not_refuse(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    await apsis.schedule(ora.now() + 3600, Instance("a", {}), expected=True)
+
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    assert len(batch.run_ids) == 3
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_run_in_flight_past_the_window_refuses(tmp_path: Path) -> None:
+    apsis, _, _ = await _make_apsis(tmp_path)
+    old = await apsis.schedule(ora.now() - 30 * 86400, Instance("a", {}))
+    await apsis.skip(old)
+    busy = await apsis.schedule(None, Instance("a", {}))
+
+    with pytest.raises(RunError, match=f"has a run in flight, {busy.run_id}$"):
+        await apsis.rerun_batch(old, "not-succeeded")
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_one_batch_of_an_instance_at_a_time(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    refused = r"^a\(\) is already being rerun$"
+    first = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded"))
+    # the first has started its tree build
+    await asyncio.sleep(0)
+
+    with pytest.raises(RunError, match=refused):
+        await apsis.rerun_batch(a, "not-succeeded")
+    # the first is creating its runs
+    await _first_message(apsis, "a")
+    with pytest.raises(RunError, match=refused):
+        await apsis.rerun_batch(a, "not-succeeded")
+
+    batch = await first
+    assert _job_runs(apsis, "a") == {a.run_id, batch.run_ids[0]}
+    # the in flight rule judges it now, and its refusal frees the instance too
+    for _ in range(2):
+        with pytest.raises(RunError, match=f"in rerun batch {batch.batch_id}$"):
+            await apsis.rerun_batch(a, "not-succeeded")
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_failed_tree_build_frees_the_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+
+    async def build(*_: object) -> Tree:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("apsis.apsis.get_tree", build)
+        with pytest.raises(OSError):
+            await apsis.rerun_batch(a, "not-succeeded")
+
+    assert len((await apsis.rerun_batch(a, "not-succeeded")).run_ids) == 3
     await apsis.shut_down()
 
 
@@ -214,6 +279,9 @@ async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
         await task
 
     assert _job_runs(apsis, "c") == {c.run_id}
+    # the stopped creation freed the instance, so the in flight rule judges it
+    with pytest.raises(RunError, match=f"in rerun batch b{new_a[1:]}$"):
+        await apsis.rerun_batch(a, "not-succeeded")
     assert header | {"time": None} == {
         "id": f"b{new_a[1:]}",
         "user": "alice",
@@ -235,6 +303,8 @@ async def test_cancelled_caller_gets_the_whole_batch(tmp_path: Path) -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    with pytest.raises(RunError, match="is already being rerun$"):
+        await apsis.rerun_batch(olds[0], "not-succeeded")
     await asyncio.wait_for(last, 5)
 
     new_ids = []
@@ -305,6 +375,33 @@ async def test_batch_waits_for_a_tree_build(
 
 
 @pytest.mark.asyncio
+async def test_cancelled_wait_for_a_tree_build_frees_the_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apsis, _, (a, b, c) = await _make_apsis(tmp_path)
+    release = asyncio.Event()
+
+    async def build(*args: Any) -> Tree:
+        # builds for other runs than a hold their turn until released
+        if args[-1] is not a:
+            await release.wait()
+        return await get_tree(*args)
+
+    monkeypatch.setattr("apsis.apsis.get_tree", build)
+    held = [asyncio.ensure_future(apsis.get_downstream_tree(r)) for r in (b, c)]
+    task = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded"))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release.set()
+    assert len((await apsis.rerun_batch(a, "not-succeeded")).run_ids) == 3
+    await asyncio.gather(*held)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
 async def test_run_that_fails_to_bind_joins_batch(tmp_path: Path) -> None:
     apsis, db, (a, _, _) = await _make_apsis(tmp_path)
     program = {"type": "procstar-shell", "command": "{{ nope }}", "group_id": "default"}
@@ -367,7 +464,8 @@ async def test_pinned_run_not_found(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_pinned_unfinished_state_passed(tmp_path: Path) -> None:
-    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    apsis, _, _ = await _make_apsis(tmp_path)
+    a = await apsis.schedule(None, Instance("a", {}))
     cond = PinnedDependency("a", {}, run_id=a.run_id, states=State.running)
     wait = asyncio.ensure_future(cond.wait(apsis.run_store))
     # the wait reads the run and blocks

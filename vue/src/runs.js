@@ -251,8 +251,9 @@ export const OPERATIONS = {
 
 // what the pages call each rerun batch choice
 export const CHOICE_NAMES = {
-  'not-succeeded': 'failed, errored or skipped',
-  'always': 'all',
+  'not-succeeded': 'failed',
+  'always': 'all marked always',
+  'everything': 'everything',
 }
 
 export function sortStates(states) {

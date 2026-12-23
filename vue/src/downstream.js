@@ -107,7 +107,7 @@ export function getBlocked(dependents, unticked) {
  * Returns the keys of the instances to rerun.
  *
  * @param {Object[]} instances
- * @param {string} choice - `not-succeeded` or `always`
+ * @param {string} choice - `not-succeeded` or `everything`
  * @param {string[]} unticked
  * @param {Map<string, string>} blocked - from `getBlocked`
  * @returns {Set<string>}

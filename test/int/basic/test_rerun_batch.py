@@ -242,6 +242,8 @@ def test_marked_while_retry_pending() -> None:
         old_source, old_child = (_schedule(svc, j.job_id) for j in jobs)
         svc.wait_run(old_source)
         svc.client.skip(old_child)
+        # a pending retry is a run in flight
+        svc.client.skip(svc.get_run(old_source)["meta"]["retry"]["next"])
         batch = svc.client.rerun_batch(old_source, "always")["rerun_batch"]
         new_source, new_child = batch["run_ids"]
         # the wait has moved on to the retry once the failure shows
@@ -479,6 +481,51 @@ def test_requests_and_root_left_out() -> None:
         assert run["state"] == "success"
         assert _conds(run) == [_plain("source")]
         assert set(svc.client.get_job_runs("source")) == roots
+
+
+def test_everything() -> None:
+    jobs = [_job("source"), _job("done", "source"), _job("kept", "source", rerun="never")]
+    with _service(jobs) as svc:
+        source, done, kept = (_schedule(svc, j.job_id) for j in jobs)
+        svc.wait_run(done)
+        svc.wait_run(kept)
+
+        batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
+
+        runs = [svc.wait_run(r) for r in batch["run_ids"]]
+        assert [r["job_id"] for r in runs] == ["source", "done"]
+        assert svc.client.get_rerun_batch(batch["id"])["choice"] == "everything"
+
+
+def test_refused_while_in_flight() -> None:
+    never = {"type": "const", "value": False}
+    jobs = [_job("source", conds=[never]), _job("child", "source")]
+    with _service(jobs) as svc, svc.http_client() as client:
+        source = _schedule(svc, "source")
+        child = _schedule(svc, "child")
+        svc.client.skip(child)
+        url = f"/api/v1/runs/{source}/rerun"
+
+        def assert_refused(message: str) -> None:
+            runs = [list(svc.client.get_job_runs(j.job_id)) for j in jobs]
+            for rerun_root in (True, False):
+                body = {"downstream": "everything", "rerun_root": rerun_root}
+                res = client.post(url, json=body)
+                assert res.status_code == 400
+                assert res.json() == {"error": f"source(date={DATE}) {message}"}
+            assert [list(svc.client.get_job_runs(j.job_id)) for j in jobs] == runs
+
+        # the run asked about is the one in flight
+        assert_refused(f"has a run in flight, {source}")
+
+        svc.client.skip(source)
+        batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
+        assert_refused(f"is already being rerun in rerun batch {batch['id']}")
+
+        # a plain rerun isn't checked
+        res = client.post(url).json()
+        assert set(res) == {"when", "runs", "show_run_id"}
+        assert list(res["runs"]) == [res["show_run_id"]]
 
 
 def test_cli(capfd: pytest.CaptureFixture[str]) -> None:

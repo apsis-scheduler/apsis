@@ -329,10 +329,9 @@ def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None
 
     total = len(tree["instances"])
     counts = tree["counts"]
-    other = next(c for c in counts if c != choice)
+    others = "".join(f", {n} with {c}" for c, n in counts.items() if c != choice)
     con.print(
-        f"{counts[choice]} of {total} downstream instances would be rerun with {choice},"
-        f" {counts[other]} with {other}",
+        f"{counts[choice]} of {total} downstream instances would be rerun with {choice}{others}",
         soft_wrap=True,
     )
     if tree["truncated"]:

@@ -105,7 +105,7 @@ def test_rules_for_instances_that_did_not_succeed():
         "after_after_never": _needs("after_never"),
     }
     # the root is rerun even if named in the exclusions
-    for choice in CHOICES:
+    for choice in ("not-succeeded", "always"):
         assert _left_out(nodes, choice, ("root", "dropped")) == expected
 
 
@@ -134,6 +134,41 @@ def test_rules_for_instances_that_succeeded():
     }
     assert set(not_succeeded) == {n.inst.job_id for n in nodes[1:]} - {"failed_under_plain"}
     assert set(always) <= set(not_succeeded)
+
+
+def test_rules_for_everything() -> None:
+    nodes = [
+        _node("root", "success", parents=()),
+        _node("plain", "success"),
+        _node("under_plain", "success", parents=("plain",), rerun="always"),
+        _node("never", "success", rerun="never"),
+        _node("under_never", "success", parents=("never",)),
+        # only a succeeded instance needs a parent that succeeded
+        _node("failed_under_never", "failure", parents=("never",)),
+        _node("busy", "running"),
+        _node("under_busy", "success", parents=("busy",)),
+        _node("ping", "success", parents=("root", "pong")),
+        _node("pong", "success", parents=("ping",)),
+    ]
+
+    assert _left_out(nodes, "everything") == {
+        "never": LeftOut("never"),
+        "under_never": _needs("never"),
+        "busy": LeftOut("in-flight"),
+        "under_busy": _needs("busy"),
+        "ping": LeftOut("cycle"),
+        "pong": LeftOut("cycle"),
+    }
+    assert _left_out(nodes, "always") == {
+        "plain": LeftOut("succeeded"),
+        "under_plain": _needs("plain"),
+        "never": LeftOut("never"),
+        "under_never": LeftOut("succeeded"),
+        "busy": LeftOut("in-flight"),
+        "under_busy": LeftOut("succeeded"),
+        "ping": LeftOut("succeeded"),
+        "pong": LeftOut("succeeded"),
+    }
 
 
 def test_parent_later_in_walk_order():
@@ -389,6 +424,38 @@ async def test_tree_reads_every_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert child.state == State.success
 
 
+@pytest.mark.parametrize(
+    "max_lookup_runs, listed, in_flight",
+    [
+        (10, ["old", "near", "newer"], True),
+        # too many runs to look up by args
+        (1, ["old", "near"], False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_tree_looks_up_a_root_read_by_the_window(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    max_lookup_runs: int,
+    listed: list[str],
+    in_flight: bool,
+) -> None:
+    monkeypatch.setattr(apsis.downstream, "MAX_LOOKUP_RUNS", max_lookup_runs)
+    # a job without params is read by the window
+    store = Store(tmp_path / "apsis.db", {"root": ()}, params={"root": []})
+    day = 86400
+    runs = {
+        "old": store.add("root", None, after=-30 * day),
+        "near": store.add("root", None, after=-29 * day),
+        "newer": store.add("root", None, state="waiting"),
+    }
+
+    (root,) = (await store.tree(runs["old"])).nodes
+
+    assert [r.run_id for r in root.runs] == [runs[n].run_id for n in listed]
+    assert root.in_flight == in_flight
+
+
 @pytest.mark.asyncio
 async def test_tree_from_a_later_rerun_of_the_root(tmp_path: Path) -> None:
     store = Store(tmp_path / "apsis.db", {"child": "root"})
@@ -590,7 +657,7 @@ async def test_tree_judges_an_instance_with_a_scheduled_run(
     b = tree.nodes[1]
     assert [r.run_id for r in b.runs] == [r.run_id for r, days in added if days == 0]
     assert b.state == State[state]
-    for choice, reason in zip(CHOICES, (not_succeeded, always), strict=True):
+    for choice, reason in zip(("not-succeeded", "always"), (not_succeeded, always), strict=True):
         expected = {} if reason is None else {b.inst: LeftOut(reason)}
         assert get_left_out(tree.nodes, choice) == expected
 

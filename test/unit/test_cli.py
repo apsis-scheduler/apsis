@@ -73,9 +73,32 @@ def test_rerun_downstream_refused(
     assert message in capsys.readouterr().err
 
 
-def test_rerun_downstream_sends_shown_instances(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "choice, included, summary",
+    [
+        (
+            "not-succeeded",
+            ["load"],
+            "1 of 2 downstream instances would be rerun with not-succeeded, 2 with always,"
+            " 2 with everything",
+        ),
+        (
+            "everything",
+            ["load", "report"],
+            "2 of 2 downstream instances would be rerun with everything, 1 with not-succeeded,"
+            " 2 with always",
+        ),
+    ],
+)
+def test_rerun_downstream_sends_shown_instances(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    choice: str,
+    included: list[str],
+    summary: str,
+) -> None:
     nodes = []
-    # report succeeded, so only always includes it
+    # report succeeded, so not-succeeded leaves it out
     for number, (job_id, state) in enumerate(
         [("source", "failure"), ("load", "failure"), ("report", "success")], 1
     ):
@@ -93,12 +116,13 @@ def test_rerun_downstream_sends_shown_instances(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(Client, "rerun_batch", rerun_batch)
     # nothing listens here so nothing else can reach a server
     monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
-    argv = ["apsis", "rerun", "r1", "--downstream", "not-succeeded", "--yes"]
+    argv = ["apsis", "rerun", "r1", "--downstream", choice, "--yes"]
     monkeypatch.setattr("sys.argv", argv)
 
     apsis.cli.main()
 
-    assert sent == [[{"job_id": "load", "args": {"date": "2026-01-02"}}]]
+    assert sent == [[{"job_id": j, "args": {"date": "2026-01-02"}} for j in included]]
+    assert summary in " ".join(capsys.readouterr().out.split())
 
 
 def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:

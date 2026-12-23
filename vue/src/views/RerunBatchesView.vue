@@ -19,7 +19,7 @@ div
         td: router-link.run-link(
           :to="{ name: 'rerun-batch', params: { batch_id: batch.id } }"
         ) {{ batch.id }}
-        td: JobWithArgs(v-if="batch.first" :job-id="batch.first.job_id" :args="batch.first.args")
+        td: JobWithArgs(:job-id="batch.first.job_id" :args="batch.first.args")
         td: Timestamp(v-if="batch.header.time" :time="batch.header.time")
         td {{ batch.header.user }}
         td {{ CHOICE_NAMES[batch.header.choice] || batch.header.choice }}
@@ -63,7 +63,7 @@ export default {
   },
 
   computed: {
-    // a row for each batch, newest first
+    // a row for each batch whose first run is loaded, newest first
     batches() {
       const runs = this.store.state.runs
       const inBatches = Array.from(runs.values()).filter(run => run.rerun_batch)
@@ -78,7 +78,7 @@ export default {
           counts: countBy(batchRuns, 'state'),
         }
       })
-      return sortBy(batches, batch => -batch.id.slice(1))
+      return sortBy(batches.filter(batch => batch.first), batch => -batch.id.slice(1))
     },
   },
 

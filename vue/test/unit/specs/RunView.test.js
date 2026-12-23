@@ -6,7 +6,10 @@ jest.mock('@/websocket.js', () => ({
   Socket: class { open() {} close() {} },
 }))
 
-Vue.component('router-link', { render: h => h('a') })
+Vue.component('router-link', {
+  props: ['to'],
+  render(h) { return h('a', {attrs: {'data-to': JSON.stringify(this.to)}}, this.$slots.default) },
+})
 Vue.prototype.$route = { query: {} }
 
 describe('RunView.vue', () => {
@@ -63,12 +66,7 @@ describe('RunView.vue', () => {
     global.fetch = jest.fn(() => new Promise(() => {}))
     const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
     store.state.runs = new Map([['r1', run]])
-    const link = {
-      props: ['to'],
-      render(h) { return h('a', {attrs: {'data-to': JSON.stringify(this.to)}}, this.$slots.default) },
-    }
     const vm = new (Vue.extend(RunView))({
-      components: {'router-link': link},
       propsData: { run_id: 'r1' },
     }).$mount()
     const row = () => Array.from(vm.$el.querySelectorAll('th'))
@@ -119,12 +117,7 @@ describe('RunView.vue', () => {
     global.fetch = jest.fn(() => new Promise(() => {}))
     const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
     store.state.runs = new Map([['r1', run]])
-    const link = {
-      props: ['to'],
-      render(h) { return h('a', {attrs: {'data-to': JSON.stringify(this.to)}}, this.$slots.default) },
-    }
     const vm = new (Vue.extend(RunView))({
-      components: {'router-link': link},
       propsData: { run_id: 'r1' },
     }).$mount()
     vm.runLog = messages.map(message => ({timestamp: '2026-12-22T18:12:00Z', message}))
@@ -149,7 +142,7 @@ describe('RunView.vue', () => {
   it('shows a run log line without a batch as text', async () => {
     const [cell] = await logCells('scheduled: now <b>by</b> someone')
     expect(cell.textContent).toEqual('scheduled: now <b>by</b> someone')
-    expect(cell.children.length).toBe(0)
+    expect(cell.querySelector('b, a')).toBe(null)
   })
 
   it('links nothing in a run log line that only looks like it names a batch', async () => {

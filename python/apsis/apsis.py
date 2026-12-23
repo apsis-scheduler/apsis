@@ -103,6 +103,8 @@ class Apsis:
         self._running_programs = {}
         # limits the downstream trees being built at once
         self.__tree_builds = asyncio.Semaphore(MAX_TREE_BUILDS)
+        # instances whose rerun batch is being built or created
+        self.__batch_roots: set[Instance] = set()
 
         self.cfg = cfg
         # FIXME: This should go in `apsis.config.config_globals` or similar.
@@ -813,24 +815,39 @@ class Apsis:
         :raise RunError:
           No runs were created.
         """
-        tree = await self.get_downstream_tree(run)
-        root, *downstream = tree.nodes
-        excluded = set() if include is None else {n.inst for n in downstream} - include
-        left_out = get_left_out(tree.nodes, choice, excluded)
-        included = [n for n in downstream if n.inst not in left_out]
-        # the root goes first even if it depends on itself
-        order = ([root] if rerun_root else []) + get_creation_order(included)
-        insts = {n.inst for n in order}
-        # taken before yielding since an expected run may start while creating
-        judged = {n.inst: n.newest_unexpected.run_id for n in included}
+        if run.inst in self.__batch_roots:
+            raise RunError(f"{run.inst} is already being rerun")
+        self.__batch_roots.add(run.inst)
+        try:
+            tree = await self.get_downstream_tree(run)
+            root, *downstream = tree.nodes
+            if root.in_flight:
+                busy = root.deciding_run
+                if in_batch := busy.meta.get("rerun_batch"):
+                    msg = f"is already being rerun in rerun batch {in_batch['id']}"
+                else:
+                    msg = f"has a run in flight, {busy.run_id}"
+                raise RunError(f"{root.inst} {msg}")
+            excluded = set() if include is None else {n.inst for n in downstream} - include
+            left_out = get_left_out(tree.nodes, choice, excluded)
+            included = [n for n in downstream if n.inst not in left_out]
+            # the root goes first even if it depends on itself
+            order = ([root] if rerun_root else []) + get_creation_order(included)
+            insts = {n.inst for n in order}
+            # taken before yielding since an expected run may start while creating
+            judged = {n.inst: n.newest_unexpected.run_id for n in included}
 
-        # named but left out or not in the tree
-        batch = Batch(changed=sorted((include or set()) - insts))
-        # a task of its own, which carries on if the caller is cancelled
-        task = self.__batch_tasks.add(
-            f"rerun batch of {run.run_id} {id(batch)}",
-            self.__create_batch(batch, run, choice, root, order, insts, judged, user, changes),
-        )
+            # named but left out or not in the tree
+            batch = Batch(changed=sorted((include or set()) - insts))
+            # a task of its own, which carries on if the caller is cancelled
+            task = self.__batch_tasks.add(
+                f"rerun batch of {run.run_id} {id(batch)}",
+                self.__create_batch(batch, run, choice, root, order, insts, judged, user, changes),
+            )
+        except BaseException:
+            self.__batch_roots.discard(run.inst)
+            raise
+        task.add_done_callback(lambda _: self.__batch_roots.discard(run.inst))
         await asyncio.shield(task)
 
         if not batch.run_ids:

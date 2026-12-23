@@ -57,6 +57,13 @@ describe('RerunBatchesView', () => {
     expect(vm.$el.querySelector('table')).toBe(null)
   })
 
+  it('says when no batch has its first run loaded', async () => {
+    receive(run('r101', 'waiting', {id: 'b100'}))
+    await vm.$nextTick()
+    expect(vm.$el.textContent).toContain('No rerun batches.')
+    expect(vm.$el.querySelector('table')).toBe(null)
+  })
+
   it('lists batches newest first, with what is known of each from the loaded runs', async () => {
     const header = {id: 'b9', user: 'someone', time: '2026-12-22T18:12:00+00:00', run_id: 'r1', choice: 'not-succeeded'}
     receive(
@@ -73,12 +80,11 @@ describe('RerunBatchesView', () => {
 
     const job = 'prices/load(date=2026-12-05)'
     expect(rows(vm)).toEqual([
-      ['b100', '', '', '', '', '1', '1 waiting'],
       ['b50', job, '', '', '', '1', '1 error'],
-      ['b9', job, '2026-12-22 18:12:00', 'someone', 'failed, errored or skipped', '2', '2 success'],
+      ['b9', job, '2026-12-22 18:12:00', 'someone', 'failed', '2', '2 success'],
     ])
     const link = vm.$el.querySelector('tbody a')
-    expect(JSON.parse(link.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b100'}})
+    expect(JSON.parse(link.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b50'}})
   })
 
   it('counts the states as runs change', async () => {

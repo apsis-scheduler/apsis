@@ -203,7 +203,8 @@ The `rerun` key says how runs of the job may be rerun in bulk.
 It takes one of these values.
 
 - `always`: a run may be rerun even if it succeeded
-- `not-succeeded`: a run may be rerun only if it didn't succeed
+- `not-succeeded`: a run may be rerun only if it didn't succeed, unless the
+  choice below is `everything`
 - `never`: a run may not be rerun in bulk
 
 A job without `rerun` takes the `rerun.job_default` value from the
@@ -225,6 +226,18 @@ run keeps its pinned waits through a jobs reload or a restart for as long as its
 job has the dependency.  Instances in a dependency cycle are left out of a batch
 and can be rerun one at a time.  `apsis batch BATCH-ID` shows a batch, and with
 `--cancel` skips its runs that are still scheduled or waiting.
+
+`CHOICE` says which instances downstream of RUN-ID are rerun.
+
+- `not-succeeded`: those that didn't succeed
+- `always`: those, and the succeeded ones of jobs with `rerun: always`
+- `everything`: those that didn't succeed and those that did
+
+No choice reruns an instance of a `never` job or one with a run in flight.  An
+instance is also left out if a parent it needs isn't being rerun.  A succeeded
+instance needs every parent of it downstream of RUN-ID, and other instances need
+those that finished without success.  Apsis refuses the whole rerun while the
+instance of RUN-ID itself has a run in flight.
 
 
 .. _binding:

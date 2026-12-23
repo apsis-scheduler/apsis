@@ -91,13 +91,13 @@ def test_failed_chain():
             "rerun": "not-succeeded",
             "depth": 1,
             "parents": [{"job_id": "fetch", "args": args}],
-            "choices": {"not-succeeded": included, "always": included},
+            "choices": {"not-succeeded": included, "always": included, "everything": included},
         }
         assert [(n["job_id"], n["depth"]) for n in tree["instances"]] == [
             ("load", 1),
             ("report", 2),
         ]
-        assert tree["counts"] == {"not-succeeded": 2, "always": 2}
+        assert tree["counts"] == {"not-succeeded": 2, "always": 2, "everything": 2}
         assert tree["truncated"] is False
 
         lines = _dry_run(svc, fetch, "not-succeeded")
@@ -108,7 +108,8 @@ def test_failed_chain():
             f"[X] {fetch} fetch(date={DATE}) failure{root_reason}",
             f"  [!] {load} load(date={DATE}) error: {reason}",
             f"    [!] {report} report(date={DATE}) error: {report_reason}",
-            "2 of 2 downstream instances would be rerun with not-succeeded, 2 with always",
+            "2 of 2 downstream instances would be rerun with not-succeeded, 2 with always,"
+            " 2 with everything",
         ]
         assert svc.run_apsis_json("rerun", fetch, "--downstream", "always", "--dry-run") == tree
         # a dry run creates no runs
@@ -144,7 +145,15 @@ def test_succeeded_and_never():
             "never": ("never", None),
             "after_never": ("needs-parent", "never"),
         }
-        assert tree["counts"] == {"not-succeeded": 0, "always": 2}
+        assert _choices(tree, "everything") == {
+            "safe": (None, None),
+            "after_safe": (None, None),
+            "plain": (None, None),
+            "after_plain": (None, None),
+            "never": ("never", None),
+            "after_never": ("needs-parent", "never"),
+        }
+        assert tree["counts"] == {"not-succeeded": 0, "always": 2, "everything": 4}
 
         svc.client.mark(runs["never"], "failure")
         svc.client.mark(runs["after_never"], "error")
@@ -165,7 +174,8 @@ def test_succeeded_and_never():
             for l in lines
         )
         assert lines[-1] == (
-            "0 of 6 downstream instances would be rerun with not-succeeded, 2 with always"
+            "0 of 6 downstream instances would be rerun with not-succeeded, 2 with always,"
+            " 4 with everything"
         )
 
 

@@ -119,15 +119,9 @@ div
       div
         table.fields.run-log
           tbody
-            tr(v-for="rec of logLines" :key="rec.timestamp + rec.message")
+            tr(v-for="rec of runLog" :key="rec.timestamp + rec.message")
               th: Timestamp(:time="rec.timestamp")
-              td
-                | {{ rec.before }}
-                template(v-if="rec.batchId")
-                  router-link.run-link(
-                    :to="{ name: 'rerun-batch', params: { batch_id: rec.batchId } }"
-                  ) {{ rec.batchId }}
-                  | {{ rec.after }}
+              td: BatchMessage(:message="rec.message")
 
     Frame(title="Dependencies")
       RunDependencies(:run="run")
@@ -178,6 +172,7 @@ div
 import { join } from 'lodash'
 
 import * as api from '@/api'
+import BatchMessage from '@/components/BatchMessage'
 import Frame from '@/components/Frame'
 import CloseIcon from '@/components/icons/CloseIcon'
 import DoubleChevronIcon from '@/components/icons/DoubleChevronIcon'
@@ -203,6 +198,7 @@ import { Socket, parseHttp } from '@/websocket.js'
 export default {
   props: ['run_id'],
   components: {
+    BatchMessage,
     CloseIcon,
     OperationButton,
     Frame,
@@ -275,15 +271,6 @@ export default {
 
     rerunChanges() {
       return this.run && this.run.meta && this.run.meta.rerun_changes
-    },
-
-    // the run log, each message split around the batch id after "rerun batch"
-    logLines() {
-      return (this.runLog || []).map(rec => {
-        const match = rec.message.match(/^([^]*?\brerun batch )(b[1-9][0-9]*)\b([^]*)$/)
-        const [before, batchId, after] = match ? match.slice(1) : [rec.message]
-        return {...rec, before, batchId, after}
-      })
     },
   },
 

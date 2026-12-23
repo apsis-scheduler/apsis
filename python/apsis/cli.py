@@ -278,7 +278,7 @@ def main():
         "--downstream",
         metavar="CHOICE",
         choices=apsis.downstream.CHOICES,
-        help="rerun downstream runs too [not-succeeded, always]",
+        help="rerun downstream runs too [not-succeeded, always, everything]",
     )
     cmd.add_argument(
         "--dry-run",

@@ -8,7 +8,7 @@ const out = (reason, parent = null) => ({included: false, reason, parent})
 const id = (job_id, args = {}) => ({job_id, args})
 
 function instance(job_id, parents, choice = IN, args = {}, state = 'error') {
-  return {job_id, args, state, parents, choices: {'not-succeeded': choice, always: IN}}
+  return {job_id, args, state, parents, choices: {'not-succeeded': choice, everything: IN}}
 }
 
 const ROOT = id('prices/load')

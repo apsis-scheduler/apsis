@@ -73,9 +73,9 @@ response = {
 }
 ```
 
-- `downstream` is `not-succeeded` or `always`.  The downstream tree below says
-  which instances each one includes.  Without `downstream`, only the run itself
-  is rerun.
+- `downstream` is `not-succeeded`, `always`, or `everything`.  The downstream
+  tree below says which instances each one includes.  Without `downstream`, only
+  the run itself is rerun.
 - `include` is optional and lists the only downstream instances that may be
   rerun.  Each is still rerun only if the choice includes it when the request
   arrives.  Without `include`, everything the choice includes is rerun.
@@ -92,6 +92,14 @@ response = {
   when their turn came, wasn't the one in the tree, or that had no finished
   newest run.  A run the scheduler has only scheduled doesn't count as the
   newest run here.
+- With `downstream`, it is a 400 if the instance of RUN-ID has a run in flight,
+  whether `rerun_root` is true or false.  In flight is judged as for `root` in
+  the downstream tree below.  The error is `JOB(ARGS) is already being rerun in
+  rerun batch bN` if that run is in a rerun batch, else `JOB(ARGS) has a run in
+  flight, rN`.  Without `downstream` this isn't checked.
+- It is also a 400, with `JOB(ARGS) is already being rerun`, while another
+  request with `downstream` for the instance of RUN-ID is still building or
+  creating its batch.  The request doesn't wait for that one.
 - The request fails if it would create no runs.
 - Once Apsis starts creating the runs, it goes on creating them if the client
   disconnects.  Shutting Apsis down stops it part way.
@@ -261,13 +269,14 @@ response = {
       ...INSTANCE,
       "choices": {
         "not-succeeded": CHOICE,
-        "always": CHOICE
+        "always": CHOICE,
+        "everything": CHOICE
       }
     },
     ...
   ],
   "truncated": false,
-  "counts": {"not-succeeded": 1, "always": 1}
+  "counts": {"not-succeeded": 1, "always": 1, "everything": 1}
 }
 ```
 
@@ -307,10 +316,10 @@ Each INSTANCE is:
   schedule time from `rerun.downstream.window_before`, three days by default,
   before that of RUN-ID to `rerun.downstream.window_after`, seven days by
   default, after it.
-- Only runs scheduled around RUN-ID are listed for `root` when it has no args or
-  too many runs have them, for a dependent found around RUN-ID when its own args
-  can't be looked up, such as when too many runs have them, and for every
-  instance if the database lacks the indexes to find runs by args.
+- Only runs scheduled around RUN-ID are listed for `root`, or for a dependent
+  found around RUN-ID, when its own args can't be looked up, such as when too
+  many runs have them, and for every instance if the database lacks the indexes
+  to find runs by args.
 - A dependent may not be listed if its job's params or conditions were changed
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
@@ -334,8 +343,8 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 - `in-flight`: the newest run isn't finished
 - `excluded`: the request's `include` doesn't name the instance
 - `never`: the job's `rerun` value is `never`
-- `succeeded`: the instance succeeded, and the choice is `not-succeeded` or the
-  job's `rerun` value isn't `always`
+- `succeeded`: the instance succeeded, and the choice is `not-succeeded`, or is
+  `always` and the job's `rerun` value isn't `always`
 - `cycle`: the instance is in a dependency cycle, or under one in the tree
 - `needs-parent`: `parent` isn't being rerun
 
