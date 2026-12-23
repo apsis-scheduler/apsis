@@ -10,6 +10,7 @@
 import { capitalize } from 'lodash'
 import ConfirmationModal from '@/components/ConfirmationModal'
 import { getUrlForOperation } from '@/api.js'
+import { showNewRun } from '@/page'
 import Vue from 'vue'
 
 function titleCapitalize(string) {
@@ -26,13 +27,10 @@ export default {
       const fn = () =>
         fetch(url, { method: 'POST' })
           .then(async (response) => {
-            if (response.ok) {
-              const result = await response.json()
-              if (result.show_run_id)
-                // Got a hint to nav to a new run.
-                // FIXME: Don't nav; users don't like it.  Show the new run instead.
-                this.$router.push({ name: 'run', params: { run_id: result.show_run_id } })
-            }
+            if (response.ok)
+              // Got a hint to nav to a new run.
+              // FIXME: Don't nav; users don't like it.  Show the new run instead.
+              showNewRun(this.$router, await response.json())
           })
 
       const Class = Vue.extend(ConfirmationModal)

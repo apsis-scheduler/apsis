@@ -39,6 +39,10 @@ export function getRerunUrl(run_id) {
   return getUrl('runs', run_id, 'rerun')
 }
 
+export function getDownstreamUrl(run_id) {
+  return getUrl('runs', run_id, 'downstream')
+}
+
 export function getRerunBatchUrl(batch_id) {
   return getUrl('rerun_batches', encodeURIComponent(batch_id))
 }

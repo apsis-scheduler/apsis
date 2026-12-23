@@ -27,7 +27,7 @@ div.tree
 </template>
 
 <script>
-import { groupBy, some, sumBy } from 'lodash'
+import { fromPairs, groupBy, some, sumBy } from 'lodash'
 
 import TriangleIcon from '@/components/icons/TriangleIcon'
 import SearchInput from '@/components/SearchInput'
@@ -40,7 +40,8 @@ export default {
   name: 'RunTree',
   props: {
     // `{key, parent, job_id}` objects with any other fields the row slot shows,
-    // where `parent` is the key of the row this one sits under, if any
+    // where `parent` is the key of the row this one sits under, if any, and a
+    // `folded` row starts closed
     rows: {type: Array, required: true},
   },
 
@@ -50,11 +51,13 @@ export default {
   },
 
   data() {
+    const openByDefault = this.rows.length <= OPEN_ROWS_LIMIT
+    const folded = this.rows.filter(row => openByDefault && row.folded)
     return {
       filter: '',
-      openByDefault: this.rows.length <= OPEN_ROWS_LIMIT,
+      openByDefault,
       // keys of the rows opened or closed one at a time
-      toggled: {},
+      toggled: fromPairs(folded.map(row => [row.key, true])),
     }
   },
 

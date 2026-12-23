@@ -105,6 +105,13 @@ describe('RunTree', () => {
       .toEqual([['f', 0, ''], ['a', 0, ''], ['b', 1, ''], ['c', 0, ''], ['d', 1, ''], ['e', 2, '']])
   })
 
+  test('a folded row starts closed and opens with the rest', async () => {
+    const vm = mount([row('a'), {...row('b', 'a'), folded: true}, row('c', 'b')])
+    expect(shown(vm)).toEqual([['a', 0, ''], ['b', 1, '1 below']])
+    await click(vm, 'Expand All')
+    expect(keys(vm)).toEqual(['a', 'b', 'c'])
+  })
+
   test('the job name filter shows matching rows with the rows above them', async () => {
     const vm = mount(ROWS)
     await click(vm, 'Collapse prices/load')
