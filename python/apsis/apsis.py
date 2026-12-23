@@ -785,8 +785,11 @@ class Apsis:
         root, *downstream = tree.nodes
         left_out = get_left_out(tree.nodes, choice, excluded)
         included = [n for n in downstream if n.inst not in left_out]
-        order = get_creation_order(([root] if rerun_root else []) + included)
+        # the root goes first even if it depends on itself
+        order = ([root] if rerun_root else []) + get_creation_order(included)
         insts = {n.inst for n in order}
+        # taken before yielding since an expected run may start while creating
+        judged = {n.inst: n.newest_unexpected.run_id for n in included}
 
         batch = Batch()
         header = {}
@@ -802,12 +805,17 @@ class Apsis:
                     _, inst_runs = self.run_store.query(
                         job_id=node.inst.job_id, args=node.inst.args, limit_lookback=False
                     )
-                    prior = max(inst_runs, key=lambda r: run_number(r.run_id), default=None)
-                    # leave alone an instance whose newest run isn't the one in the tree
+                    prior = max(
+                        (r for r in inst_runs if not r.expected),
+                        key=lambda r: run_number(r.run_id),
+                        default=None,
+                    )
+                    # leave alone an instance whose newest run isn't the one in the tree,
+                    # not counting expected runs
                     if (
                         prior is None
                         or not prior.state.finished
-                        or prior.run_id != node.runs[-1].run_id
+                        or prior.run_id != judged[node.inst]
                     ):
                         batch.changed.append(node.inst)
                         continue

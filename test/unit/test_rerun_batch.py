@@ -60,9 +60,11 @@ async def _first_message(apsis: Apsis, job_id: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["rerun", "finished", "archived"])
+@pytest.mark.parametrize("change", ["rerun", "finished", "archived", "expected finished"])
 async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> None:
     apsis, db, (a, b, _) = await _make_apsis(tmp_path)
+    if change == "expected finished":
+        ahead = await apsis.schedule(ora.now() + 3600, Instance("b", {}), expected=True)
 
     async def change_b() -> set[str]:
         """Changes the runs of b and returns the ones there should be."""
@@ -71,6 +73,9 @@ async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> N
         if change == "archived":
             db.archive(tmp_path / "archive.db", [b.run_id])
             return set()
+        if change == "expected finished":
+            await apsis.skip(ahead)
+            return {b.run_id, ahead.run_id}
         other = await apsis.rerun(b, time=ora.now() + 3600)
         if change == "finished":
             await apsis.skip(other)
@@ -85,6 +90,42 @@ async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> N
     assert "not rerunning b(), its newest run isn't the one in the tree" in run_log(apsis, new_a)
     not_pinned = "dependency on b() not pinned, it has no new run before this one"
     assert not_pinned in run_log(apsis, new_c)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_instance_with_an_expected_run(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    await apsis.schedule(ora.now() + 3600, Instance("b", {}), expected=True)
+
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    new_a, new_b, _ = batch.run_ids
+    assert batch.changed == []
+    conds = apsis.run_store.get(new_b)[1].conds
+    assert conds == [PinnedDependency("a", {}, run_id=new_a)]
+    assert f"scheduled as rerun of {b.run_id}" in run_log(apsis, new_b)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_root_that_depends_on_itself(tmp_path: Path) -> None:
+    apsis, db, _ = await _make_apsis(tmp_path)
+    dep = {"type": "dependency", "job_id": "loop"}
+    # jso_to_job empties the program dict
+    jobs = [
+        jso_to_job({"program": dict(NO_OP), "condition": [dict(dep)]}, j) for j in ("loop", "under")
+    ]
+    apsis.jobs = Jobs(InMemoryJobs(jobs), db.job_db)
+    loop, under = [await apsis.schedule(None, Instance(j.job_id, {})) for j in jobs]
+    for run in (loop, under):
+        await apsis.skip(run)
+
+    batch = await apsis.rerun_batch(loop, "not-succeeded")
+
+    new_loop, new_under = (apsis.run_store.get(r)[1] for r in batch.run_ids)
+    assert (new_loop.inst, new_under.inst) == (loop.inst, under.inst)
+    assert new_under.conds == [PinnedDependency("loop", {}, run_id=new_loop.run_id)]
     await apsis.shut_down()
 
 

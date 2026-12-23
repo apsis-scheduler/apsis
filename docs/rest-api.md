@@ -79,11 +79,15 @@ response = {
 - `exclude` is optional and lists instances to leave out.
 - `rerun_root` is optional and true by default.  If false, RUN-ID itself isn't
   rerun, only the downstream instances.
+- A request body, if there is one, that isn't a JSON object is a 400, and so is
+  one with an unknown `downstream` choice, or with `downstream` and a bad
+  `exclude` or `rerun_root`.
 - `run_ids` are the batch's runs in the order they were created.  The first one
   is in `runs` and `show_run_id`, and its number is the number in `id`.
 - `changed` lists instances that were left alone because, when their turn came,
   their newest run wasn't the one in the downstream tree, or they had no
-  finished newest run.
+  finished newest run.  A run the scheduler has only scheduled doesn't count as
+  the newest run here.
 - The request fails if it would create no runs.
 
 Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
@@ -135,7 +139,8 @@ Each INSTANCE is:
   instance, which is `root`.  An instance appears once, and `parents` lists
   every instance in the tree that it depends on, starting with the one it was
   found under.  `root` lists as parents the instances in the tree that it depends
-  on itself, which are left out with the reason `cycle`.
+  on itself.  They, and the instances between `root` and them, are left out with
+  the reason `cycle` unless an earlier reason applies.
 - When a dependency passes at least one of the upstream job's args straight
   through, the dependent job's runs are found by those args, whenever they were
   scheduled, and `root`'s runs are found by its own args.
@@ -184,7 +189,7 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 - `cycle`: the instance is in a dependency cycle, or under one in the tree
 - `needs-parent`: `parent` isn't being rerun
 
-The run itself is always rerun.  `counts` is the number of `instances` each
+The run itself is rerun unless the request leaves it out.  `counts` is the number of `instances` each
 choice includes, and `truncated` is true if the tree stopped at
 `rerun.downstream.max_runs` instances.
 

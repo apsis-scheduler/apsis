@@ -11,8 +11,10 @@ from typing import Any
 
 from ora import Time, now
 import pytest
+import rich.console
 
 import apsis.downstream
+from apsis.cmdline import THEME, print_downstream
 from apsis.cond.dependency import Dependency
 from apsis.downstream import (
     CHOICES,
@@ -172,15 +174,16 @@ def test_rules_for_cycles(parents: dict[str, tuple[str, ...]], cycle: set[str]) 
 
 
 def test_rules_for_a_cycle_through_the_root() -> None:
-    # the root depends on back, which is under it
+    # the root depends on back, which is two levels under it
     nodes = [
         _node("root", "failure", parents=("back",)),
         _node("mid", "failure"),
+        _node("beside", "failure"),
         _node("back", "failure", parents=("mid",)),
     ]
 
     for choice in CHOICES:
-        assert _left_out(nodes, choice) == {"back": LeftOut("cycle")}
+        assert _left_out(nodes, choice) == dict.fromkeys(("mid", "back"), LeftOut("cycle"))
 
 
 def test_state_reason_of_a_success_followed_by_a_failure():
@@ -353,6 +356,22 @@ async def test_tree_stops_at_a_cycle_through_the_root(tmp_path: Path) -> None:
     child = tree.nodes[1].inst
     assert tree.nodes[0].parents == [child]
     assert get_left_out(tree.nodes, "always") == {child: LeftOut("cycle")}
+
+
+@pytest.mark.asyncio
+async def test_print_every_parent_of_the_root(tmp_path: Path) -> None:
+    deps = {"root": ("left", "right"), "left": "root", "right": "root"}
+    store = Store(tmp_path / "apsis.db", deps)
+    root = store.add("root")
+    store.add("left")
+    store.add("right")
+    con = rich.console.Console(theme=THEME)
+
+    with con.capture() as capture:
+        print_downstream((await store.tree(root)).to_jso(), "always", con)
+
+    first = capture.get().splitlines()[0]
+    assert first.endswith("  also depends on left(date=today), right(date=today)")
 
 
 @pytest.mark.asyncio

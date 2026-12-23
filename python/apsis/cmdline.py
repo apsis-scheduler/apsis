@@ -303,8 +303,10 @@ def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None
             else:
                 why = f"needs {format_instance(left_out['parent'])}, which isn't being rerun"
             line += f"  [warning]left out, {why}[/]"
-        if len(node["parents"]) > 1:
-            line += f"  also depends on {', '.join(map(format_instance, node['parents'][1:]))}"
+        # the first parent is the one it's printed under, except for the root
+        others = node["parents"] if node is tree["root"] else node["parents"][1:]
+        if others:
+            line += f"  also depends on {', '.join(map(format_instance, others))}"
         indent = Text("  " * node["depth"])
         con.print(
             indent + STATE_SYM[node["state"]] + " " + Text.from_markup(line),

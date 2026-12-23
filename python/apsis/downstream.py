@@ -99,6 +99,15 @@ def get_left_out(
     root, *downstream = nodes
     # nodes in or under a cycle never get a place in the order
     ordered = {n.inst for n in get_creation_order(downstream)}
+    # what the root depends on, directly or not, is in a cycle through the root
+    by_inst = {n.inst: n for n in nodes}
+    above = set()
+    pending = list(root.parents)
+    while pending:
+        inst = pending.pop()
+        if inst not in above and inst != root.inst:
+            above.add(inst)
+            pending += by_inst[inst].parents
 
     def get_reason(node: Node) -> str | None:
         if node.in_flight:
@@ -109,8 +118,7 @@ def get_left_out(
             return "never"
         if node.state == State.success and (choice == "not-succeeded" or node.rerun != "always"):
             return "succeeded"
-        # an instance the root depends on is in a cycle through the root
-        if node.inst not in ordered or node.inst in root.parents:
+        if node.inst not in ordered or node.inst in above:
             return "cycle"
         return None
 
