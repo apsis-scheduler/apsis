@@ -1062,8 +1062,10 @@ async def reload_jobs(apsis, *, dry_run=False, user: str | None = None):
         for job_id in rem_ids:
             publish(messages.make_job_delete(job_id))
         for job_id in add_ids:
-            publish(messages.make_job_add(apsis.jobs.get_job(job_id), jobs=apsis.jobs))
+            publish(
+                messages.make_job_add(apsis.jobs.get_job(job_id), jobs=apsis.jobs, cfg=apsis.cfg)
+            )
         for job_id in chg_ids:
-            publish(messages.make_job(apsis.jobs.get_job(job_id), jobs=apsis.jobs))
+            publish(messages.make_job(apsis.jobs.get_job(job_id), jobs=apsis.jobs, cfg=apsis.cfg))
 
     return rem_ids, add_ids, chg_ids

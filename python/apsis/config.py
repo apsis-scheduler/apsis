@@ -10,6 +10,9 @@ from .lib.sys import to_signal
 
 log = logging.getLogger(__name__)
 
+RERUN_VALUES = ("always", "not-succeeded", "never")
+RERUN_JOB_DEFAULT = "not-succeeded"
+
 # -------------------------------------------------------------------------------
 
 
@@ -60,6 +63,11 @@ def check(cfg, base_path: Path):
     if not isinstance(proxy_auth_enabled, bool):
         raise ValueError("proxy_auth.enabled must be a boolean")
     set_cfg(cfg, "proxy_auth.enabled", proxy_auth_enabled)
+
+    rerun_default = get_cfg(cfg, "rerun.job_default", RERUN_JOB_DEFAULT)
+    if rerun_default not in RERUN_VALUES:
+        raise ValueError(f"rerun.job_default must be one of {', '.join(RERUN_VALUES)}")
+    set_cfg(cfg, "rerun.job_default", rerun_default)
 
     _check_duration("waiting.max_time")
     _check_duration("procstar.agent.connection.start_timeout")

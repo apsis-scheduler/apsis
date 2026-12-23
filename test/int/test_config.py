@@ -3,6 +3,7 @@ import pytest
 
 from ruamel.yaml.constructor import DuplicateKeyError
 import apsis.config
+from apsis.jobs import Job
 
 
 @pytest.mark.parametrize(
@@ -21,6 +22,24 @@ def test_invalid_enabled_config(tmp_path: Path, name: str, value: str) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(f"{name}:\n  enabled: {value}\n")
     with pytest.raises(ValueError, match=f"{name}.enabled must be a boolean"):
+        apsis.config.load(path)
+
+
+@pytest.mark.parametrize(
+    "config, rerun",
+    [("{}", "not-succeeded"), ("rerun: {job_default: never}", "never")],
+)
+def test_rerun_config(tmp_path: Path, config: str, rerun: str) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(config)
+    assert Job("job").get_rerun(apsis.config.load(path)) == rerun
+
+
+def test_invalid_rerun_config(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("rerun: {job_default: sometimes}")
+    match = "rerun.job_default must be one of always, not-succeeded, never"
+    with pytest.raises(ValueError, match=match):
         apsis.config.load(path)
 
 

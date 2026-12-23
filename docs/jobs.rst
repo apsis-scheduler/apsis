@@ -17,6 +17,7 @@ A job config contains these top-level keys:
 - `conditions` (optional) that must be met for a run
 - `actions` (optional) to take when a run changes state
 - `retry` (optional), to rerun a run that fails
+- `rerun` (optional), how runs of the job may be rerun in bulk
 
 For durations in seconds, you may also use durations like `30s`, `10 min` (600
 seconds), `1.5h` (5400 seconds), and `1 day` (86400 seconds).
@@ -188,6 +189,27 @@ that succeeds on the first attempt has no `retry` key.  The key holds the
 `attempt`, which is 0 for the original run, the `count`, the `original` run ID
 on a retry, and `pending`, which is set when the run fails and is true when
 another retry is scheduled, with that retry's run ID in `next`.
+
+
+Rerun
+-----
+
+The `rerun` key says how runs of the job may be rerun in bulk.
+
+.. code:: yaml
+
+    rerun: never
+
+It takes one of these values.
+
+- `always`: a run may be rerun even if it succeeded
+- `not-succeeded`: a run may be rerun only if it didn't succeed
+- `never`: a run may not be rerun in bulk
+
+A job without `rerun` takes the `rerun.job_default` value from the
+:ref:`config <config>`, which is `not-succeeded` unless set.  The job page and
+the job API show the value that applies.  The setting doesn't limit rerunning a
+single run.
 
 
 .. _binding:

@@ -28,6 +28,9 @@ config file.
     proxy_auth:
       enabled: false
 
+    rerun:
+      job_default: not-succeeded
+
     schedule:
       since: null               # now, or YYYY-MM-DDTHH:MM:SSZ
       max_age: null             # seconds
@@ -111,6 +114,14 @@ Enable it only when the proxy is the only thing that can reach Apsis, for
 example on a unix socket with `\--unix` that only the proxy's group can open,
 since anyone else who can connect can claim to be any user.  A localhost port
 isn't enough, since any user on the host can connect to it.
+
+
+Rerun
+-----
+
+``rerun.job_default`` is the ``rerun`` value of a job that doesn't set one, and
+must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
+``not-succeeded``.  See :doc:`jobs` for what each value means.
 
 
 Schedule
