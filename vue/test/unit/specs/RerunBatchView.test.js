@@ -115,7 +115,9 @@ beforeEach(async () => {
   store.state.errors.errors = []
   fetches = []
   global.fetch = jest.fn((url, options) => new Promise((resolve, reject) => {
-    fetches.push({url: url.toString(), options, resolve, reject})
+    // the panel's read of what may change is never answered
+    if (!url.toString().endsWith('/rerun_changes'))
+      fetches.push({url: url.toString(), options, resolve, reject})
   }))
   vm = new Vue({router, render: h => h('router-view')}).$mount()
   await go('/batches/b41')

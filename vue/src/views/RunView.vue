@@ -81,6 +81,21 @@ div
                 :to="{ name: 'rerun-batch', params: { batch_id: rerunBatchId } }"
               ) {{ rerunBatchId }}
 
+            tr(v-if="rerunChanges")
+              th rerun changes
+              td
+                div(v-if="rerunChanges.env")
+                  | env from&nbsp;
+                  span.code {{ rerunChanges.env.from }}
+                  | &nbsp;to&nbsp;
+                  span.code {{ rerunChanges.env.to }}
+                template(v-if="rerunChanges.command")
+                  div command from
+                  div.code {{ rerunChanges.command.from }}
+                  div to
+                  div.code {{ rerunChanges.command.to }}
+                div by {{ rerunChanges.user }}
+
             tr(v-if="run.program")
               th program
               td.no-padding: Program(:program="run.program")
@@ -250,6 +265,10 @@ export default {
     rerunBatchId() {
       const batch = this.run && this.run.meta && this.run.meta.rerun_batch
       return batch ? batch.id : undefined
+    },
+
+    rerunChanges() {
+      return this.run && this.run.meta && this.run.meta.rerun_changes
     },
   },
 

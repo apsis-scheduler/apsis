@@ -85,4 +85,32 @@ describe('RunView.vue', () => {
     expect(JSON.parse(anchor.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b1'}})
     vm.$destroy()
   })
+
+  it('shows what was changed when a run was rerun', async () => {
+    global.fetch = jest.fn(() => new Promise(() => {}))
+    const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
+    store.state.runs = new Map([['r1', run]])
+    const vm = new (Vue.extend(RunView))({ propsData: { run_id: 'r1' } }).$mount()
+    const lines = async meta => {
+      vm.run = {...run, meta}
+      await vm.$nextTick()
+      const th = Array.from(vm.$el.querySelectorAll('th'))
+        .find(th => th.textContent.trim() === 'rerun changes')
+      return th && Array.from(th.nextElementSibling.children, el => el.textContent.replace(/\s+/g, ' ').trim())
+    }
+    const env = {from: 'stable-1', to: 'stable-2'}
+    const command = {from: ['load', '--date', '2026-12-05'], to: ['load', '--force']}
+    const commandLines = [
+      'command from', '[ "load", "--date", "2026-12-05" ]', 'to', '[ "load", "--force" ]',
+    ]
+
+    expect(await lines({})).toBe(undefined)
+    expect(await lines({rerun_changes: {user: 'someone', env}}))
+      .toEqual(['env from stable-1 to stable-2', 'by someone'])
+    expect(await lines({rerun_changes: {user: 'someone', command}}))
+      .toEqual([...commandLines, 'by someone'])
+    expect(await lines({rerun_changes: {user: 'someone', env, command}}))
+      .toEqual(['env from stable-1 to stable-2', ...commandLines, 'by someone'])
+    vm.$destroy()
+  })
 })

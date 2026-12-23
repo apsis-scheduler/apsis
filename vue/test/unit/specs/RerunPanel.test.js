@@ -510,3 +510,161 @@ describe('rerun panel', () => {
     expect(panel()).toBe(null)
   })
 })
+
+const ENV = {current: 'stable-1', pattern: 'stable-[0-9]+'}
+const COMMAND = {current: 'load --date 2026-12-05'}
+
+async function type(el, value) {
+  el.value = value
+  el.dispatchEvent(new Event('input'))
+  await flush()
+}
+
+async function openChanges(offered, response = tree(EMPTY)) {
+  await open(response)
+  await respond('/rerun_changes', ok(offered))
+}
+
+const envInput = () => find('.this-run input.env')
+const commandBox = () => find('.this-run textarea.command')
+// text of each changed field above the footer, keeping the whitespace of values
+const changed = () => all('.changes > div').map(div => [
+  text(div.firstChild), ...Array.from(div.querySelectorAll('.value'), el => el.textContent),
+])
+
+async function send() {
+  await click(submit())
+  return take('/r1/rerun')
+}
+
+describe('rerun panel changes to this run', () => {
+  for (const [how, answer] of [
+    ['offers nothing', read => read.resolve(ok({}))],
+    ['refuses the read', read => read.resolve(failed('boom'))],
+    ['cannot be reached', read => read.reject(new Error('offline'))],
+  ])
+    test(`there is no block when the server ${how}`, async () => {
+      await open(tree(EMPTY))
+      const read = take('/rerun_changes')
+      expect(read.url).toBe(API + 'r1/rerun_changes')
+      answer(read)
+      await flush()
+      expect(find('.this-run')).toBe(null)
+      expect(find('.rerun-panel .error-message')).toBe(null)
+      expect((await send()).options).toEqual({method: 'POST'})
+    })
+
+  for (const [fields, offered, values, hint] of [
+    ['env', {env: ENV}, ['stable-1', null], 'must match stable-[0-9]+'],
+    ['command', {command: COMMAND}, [null, COMMAND.current], null],
+    ['env and command', {env: ENV, command: COMMAND}, ['stable-1', COMMAND.current],
+      'must match stable-[0-9]+'],
+  ])
+    test(`the block has a field for ${fields} holding the current value`, async () => {
+      await openChanges(offered)
+      expect(text(find('.this-run legend'))).toBe('This run')
+      expect([envInput(), commandBox()].map(el => el && el.value)).toEqual(values)
+      expect(find('.this-run .hint') && text(find('.this-run .hint'))).toBe(hint)
+      expect(find('.changes')).toBe(null)
+    })
+
+  test('a field left alone or put back is not sent', async () => {
+    await openChanges({env: ENV, command: COMMAND}, tree())
+    await type(envInput(), 'stable-2')
+    await type(envInput(), 'stable-1')
+    expect(find('.changes')).toBe(null)
+    const plain = await send()
+    expect(plain.options).toEqual({method: 'POST'})
+    plain.resolve(failed('no'))
+    await flush()
+
+    await click(downstreamBox())
+    expect(Object.keys(JSON.parse((await send()).options.body)))
+      .toEqual(['downstream', 'include', 'rerun_root'])
+  })
+
+  test('changes are sent alone on a plain rerun, which shows the new run', async () => {
+    await openChanges({env: ENV, command: COMMAND})
+    const command = 'load  --date "2026-12-06" \n --force  '
+    await type(commandBox(), command)
+    const sent = await send()
+    expect(sent.options.headers).toEqual({'Content-Type': 'application/json'})
+    expect(JSON.parse(sent.options.body)).toEqual({changes: {command}})
+
+    sent.resolve(ok({show_run_id: 'r2'}))
+    await flush()
+    expect(router.currentRoute.path).toBe('/runs/r2')
+  })
+
+  test('changes are sent along with downstream runs', async () => {
+    await openChanges({env: ENV}, tree())
+    await click(downstreamBox())
+    await type(envInput(), 'stable-2')
+    const body = JSON.parse((await send()).options.body)
+    expect(body.changes).toEqual({env: 'stable-2'})
+    expect(body.downstream).toBe('not-succeeded')
+    expect(body.rerun_root).toBe(true)
+  })
+
+  test('the panel says what will change, keeping the text as typed', async () => {
+    await openChanges({env: ENV, command: COMMAND})
+    await type(commandBox(), 'echo  <b>one</b>\ntwo  ')
+    expect(changed()).toEqual(
+      [['command will change from', COMMAND.current, 'echo  <b>one</b>\ntwo  ']])
+    expect(find('.changes b')).toBe(null)
+
+    await type(envInput(), 'stable-2')
+    expect(changed().map(field => field[0]))
+      .toEqual(['env will change from', 'command will change from'])
+    expect(changed()[0].slice(1)).toEqual(['stable-1', 'stable-2'])
+  })
+
+  test('the block is off and nothing from it is sent without rerun this run', async () => {
+    await openChanges({env: ENV}, tree())
+    await click(downstreamBox())
+    await type(envInput(), 'stable-2')
+    await click(rootBox())
+    expect(find('.this-run').disabled).toBe(true)
+    expect(find('.changes')).toBe(null)
+    const sent = await send()
+    expect(JSON.parse(sent.options.body)).not.toHaveProperty('changes')
+    sent.resolve(failed('no'))
+    await flush()
+
+    await click(rootBox())
+    expect(find('.this-run').disabled).toBe(false)
+    expect(envInput().value).toBe('stable-2')
+    expect(changed()).toEqual([['env will change from', 'stable-1', 'stable-2']])
+  })
+
+  test('a refused change shows the reason and keeps what was typed', async () => {
+    await openChanges({env: ENV})
+    await type(envInput(), 'nightly')
+    const sent = await send()
+    sent.resolve(failed('{"error": "env name does not match"}'))
+    await flush()
+    expect(text(find('.footer .error-message'))).toBe('env name does not match')
+    expect(envInput().value).toBe('nightly')
+  })
+
+  test('escape in a field of this run keeps the panel open', async () => {
+    await openChanges({env: ENV, command: COMMAND})
+    for (const field of [envInput(), commandBox()]) {
+      field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))
+      await flush()
+      expect(panel()).not.toBe(null)
+    }
+  })
+
+  test('closing the panel drops the read of what may change', async () => {
+    await open(tree(EMPTY))
+    const read = take('/rerun_changes')
+    await press('Escape')
+    expect(read.options.signal.aborted).toBe(true)
+
+    await open(tree(EMPTY))
+    read.resolve(ok({env: ENV}))
+    await flush()
+    expect(find('.this-run')).toBe(null)
+  })
+})

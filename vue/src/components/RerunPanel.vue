@@ -15,6 +15,16 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
       | Rerun this run
     div.warning(v-if="tree && tree.root.rerun === 'never'")
       | This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.
+    fieldset.this-run(v-if="offered.env || offered.command" :disabled="!rerunRoot")
+      legend This run
+      template(v-if="offered.env")
+        label.field
+          span Env
+          input.env(type="text" v-model="edits.env" spellcheck="false")
+        div.muted.hint must match {{ offered.env.pattern }}
+      label.field(v-if="offered.command")
+        span Command
+        textarea.command(v-model="edits.command" rows="3" spellcheck="false")
 
     div.muted.status(v-if="tree === null") Reading downstream runs...
     div.error-message(v-else-if="tree === undefined")
@@ -62,6 +72,13 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                 div.muted.to-rerun(v-if="!open && tickedBelow[row.key]")
                   | {{ tickedBelow[row.key] }} to rerun
 
+  div.changes(v-if="!isEmpty(changes)")
+    div(v-for="(value, key) in changes" :key="key")
+      | {{ key }} will change from
+      div.code.value {{ offered[key].current }}
+      | to
+      div.code.value {{ value }}
+
   div.footer
     div.error-message(v-if="error" role="alert") {{ error }}
     div.actions.row-centered
@@ -72,6 +89,8 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
 </template>
 
 <script>
+import { isEmpty, mapValues, pickBy } from 'lodash'
+
 import * as api from '@/api'
 import CloseIcon from '@/components/icons/CloseIcon'
 import Job from '@/components/Job'
@@ -147,6 +166,10 @@ export default {
       choice: CHOICES[0].value,
       // keys of the instances the user unticked
       unticked: [],
+      // what the user may change for this run, empty until read
+      offered: {},
+      // the text of each offered field as edited
+      edits: {},
       sending: false,
       error: null,
     }
@@ -201,6 +224,13 @@ export default {
       return this.downstreamCount + (this.rerunRoot ? 1 : 0)
     },
 
+    // the edited fields that differ, which are what gets sent
+    changes() {
+      if (!this.rerunRoot)
+        return {}
+      return pickBy(this.edits, (value, key) => value !== this.offered[key].current)
+    },
+
     summary() {
       const parts = []
       if (this.rerunRoot)
@@ -212,6 +242,8 @@ export default {
   },
 
   methods: {
+    isEmpty,
+
     /**
      * Returns the label of a row's checkbox.
      *
@@ -257,8 +289,9 @@ export default {
      */
     onKeydown(event) {
       // a tree's filter box clears itself on escape
-      const filter = event.target.matches('.tree .controls input')
-      if (event.key === 'Escape' && !filter && !this.sending)
+      // and escape in a field of this run must not drop what was typed
+      const inField = event.target.matches('.tree .controls input, .this-run input, .this-run textarea')
+      if (event.key === 'Escape' && !inField && !this.sending)
         this.close()
     },
 
@@ -276,19 +309,43 @@ export default {
         })
     },
 
+    /**
+     * Reads what the user may change for this run.
+     *
+     * @returns {void}
+     */
+    readChanges() {
+      const url = api.getRerunChangesUrl(this.run.run_id)
+      fetch(url, {signal: this.abort.signal})
+        .then(async (response) => {
+          const offered = response.ok ? await response.json() : {}
+          if (this.closed)
+            return
+          this.offered = offered
+          this.edits = mapValues(offered, 'current')
+        })
+        // the block just stays out
+        .catch(() => {})
+    },
+
     async send() {
       // a second click can land before the button is disabled
       if (this.sending)
         return
       const options = {method: 'POST'}
-      // with nothing downstream this is a plain rerun, which has no body
-      if (this.downstreamCount > 0) {
-        options.headers = {'Content-Type': 'application/json'}
-        options.body = JSON.stringify({
+      const body = {}
+      if (this.downstreamCount > 0)
+        Object.assign(body, {
           downstream: this.choice,
           include: getInclude(this.instances, this.ticked),
           rerun_root: this.rerunRoot,
         })
+      if (!isEmpty(this.changes))
+        body.changes = this.changes
+      // with nothing downstream or changed this is a plain rerun, which has no body
+      if (!isEmpty(body)) {
+        options.headers = {'Content-Type': 'application/json'}
+        options.body = JSON.stringify(body)
       }
 
       this.sending = true
@@ -331,6 +388,7 @@ export default {
     this.opener = document.activeElement
     this.abort = new AbortController()
     this.readTree()
+    this.readChanges()
   },
 
   mounted() {
@@ -437,6 +495,55 @@ fieldset {
 
   .setting {
     flex: 1;
+  }
+}
+
+.this-run {
+  margin-top: 8px;
+
+  .field {
+    display: flex;
+    align-items: flex-start;
+    gap: 1ch;
+    margin-top: 4px;
+
+    span {
+      width: 9ch;
+      line-height: 28px;
+    }
+  }
+
+  input, textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 28px;
+    font-family: $base-code-font-family;
+    font-size: 90%;
+  }
+
+  textarea {
+    resize: vertical;
+    border-color: $global-frame-color;
+  }
+
+  .hint {
+    padding-left: 10ch;
+    overflow-wrap: anywhere;
+  }
+}
+
+// long commands scroll here, so that the footer stays in view
+.changes {
+  max-height: 30vh;
+  overflow: auto;
+  padding: 8px 24px;
+  border-top: 1px solid $global-frame-color;
+
+  .value {
+    min-height: 1.2em;
+    padding-left: 2ch;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 }
 
