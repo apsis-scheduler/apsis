@@ -386,22 +386,27 @@ async def test_tree_yields_to_the_event_loop(
     monkeypatch.setattr(apsis.downstream, "PAGE_RUNS", 1)
     n_jobs = 20
     deps = {"job0": ()} | {f"job{i}": f"job{i - 1}" for i in range(1, n_jobs)}
-    store = Store(tmp_path / "apsis.db", deps)
+    # neither leaf has dependents so their walk steps read nothing
+    leaves = ["leaf0", "leaf1"]
+    deps |= {j: "job0" for j in leaves}
+    # the jobs that depend on job0 are read by window
+    store = Store(tmp_path / "apsis.db", deps, computed=("job0",))
     # two runs of each so there are two pages
-    runs = [store.add(f"job{i}") for i in range(n_jobs) for _ in range(2)]
+    runs = [store.add(j) for j in [f"job{i}" for i in range(n_jobs)] + leaves for _ in range(2)]
 
     ticks = 0
-    calls = []
+    calls, steps = [], []
 
-    def record(func: Callable) -> Callable:
+    def record(func: Callable, ticked: list[int]) -> Callable:
         def call(*args: Any, **kwargs: Any) -> Any:
-            calls.append(ticks)
+            ticked.append(ticks)
             return func(*args, **kwargs)
 
         return call
 
-    for name in ("get_run_ids", "query"):
-        monkeypatch.setattr(store.run_store, name, record(getattr(store.run_store, name)))
+    for name in ("get_run_ids", "query", "query_page"):
+        monkeypatch.setattr(store.run_store, name, record(getattr(store.run_store, name), calls))
+    monkeypatch.setattr(store.jobs, "get_dependents", record(store.jobs.get_dependents, steps))
 
     async def ticker() -> None:
         nonlocal ticks
@@ -413,28 +418,38 @@ async def test_tree_yields_to_the_event_loop(
     tree = await store.tree(runs[0])
     task.cancel()
 
-    assert len(tree.nodes) == n_jobs
+    assert len(tree.nodes) == n_jobs + len(leaves)
     assert ticks >= n_jobs
-    # the loop runs between calls into the run store
+    # the loop runs between calls into the run store and between walk steps
     assert calls == sorted(set(calls))
+    assert steps == sorted(set(steps))
 
 
 @pytest.mark.asyncio
-async def test_tree_finds_runs_by_args_at_any_time(tmp_path: Path) -> None:
+async def test_tree_finds_runs_by_args_at_any_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"})
     day = 86400
     root = store.add("root")
     runs = [store.add("child", after=days * day) for days in (-30, 30)]
-    # held in memory only so not found by args
-    store.add("child", state="scheduled", after=40 * day, expected=True)
+    # held in memory only
+    runs.append(store.add("child", state="scheduled", after=40 * day, expected=True))
 
+    query = store.run_store.query
+
+    def reverse(**kwargs: Any) -> tuple[Time, list[Run]]:
+        time, found = query(**kwargs)
+        return time, found[::-1]
+
+    monkeypatch.setattr(store.run_store, "query", reverse)
     (_, child) = (await store.tree(root)).nodes
 
     assert [r.run_id for r in child.runs] == [r.run_id for r in runs]
 
 
 @pytest.mark.asyncio
-async def test_tree_root_holds_a_scheduled_run_not_found_by_args(tmp_path: Path) -> None:
+async def test_tree_root_holds_a_scheduled_run(tmp_path: Path) -> None:
     store = Store(tmp_path / "apsis.db", {"root": ()})
     older = store.add("root")
     # held in memory only
@@ -444,6 +459,57 @@ async def test_tree_root_holds_a_scheduled_run_not_found_by_args(tmp_path: Path)
 
     assert [r.run_id for r in root.runs] == [older.run_id, asked.run_id]
     assert root.state == State.scheduled
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        # state, days after the root, and whether held in memory only
+        [("scheduled", 0, True)],
+        [("failure", 0, False), ("scheduled", 0, True)],
+        [("success", 0, False), ("scheduled", 0, True)],
+        [("failure", -30, False), ("scheduled", 0, True)],
+    ],
+)
+@pytest.mark.asyncio
+async def test_tree_leaves_out_a_scheduled_instance_as_in_flight(
+    tmp_path: Path, runs: list[tuple[str, int, bool]]
+) -> None:
+    store = Store(tmp_path / "apsis.db", {"root": (), "b": "root", "c": "b"})
+    root = store.add("root")
+    added = [(store.add("b", state=s, after=d * 86400, expected=e), d) for s, d, e in runs]
+    store.add("c", state="error")
+
+    tree = await store.tree(root, {"rerun": {"job_default": "always"}})
+
+    assert [n.inst.job_id for n in tree.nodes] == ["root", "b", "c"]
+    b = tree.nodes[1]
+    assert [r.run_id for r in b.runs] == [r.run_id for r, days in added if days == 0]
+    for choice in CHOICES:
+        assert get_left_out(tree.nodes, choice) == {b.inst: LeftOut("in-flight")}
+
+
+@pytest.mark.asyncio
+async def test_tree_groups_expected_runs_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = {"root": (), "child": "root", "grandchild": "child"}
+    store = Store(tmp_path / "apsis.db", deps)
+    root = store.add("root")
+    store.add("child")
+    store.add("grandchild")
+
+    reads = []
+    get_expected_runs = store.run_store.get_expected_runs
+
+    def count() -> list[Run]:
+        reads.append(None)
+        return get_expected_runs()
+
+    monkeypatch.setattr(store.run_store, "get_expected_runs", count)
+    await store.tree(root)
+
+    assert len(reads) == 1
 
 
 @pytest.mark.asyncio

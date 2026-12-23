@@ -3,6 +3,7 @@ Tests for RunStore with real SQLite database.
 """
 
 from collections.abc import Iterable
+from pathlib import Path
 
 import ora
 import random
@@ -188,7 +189,7 @@ def test_run_store_query_no_duplicates_after_transition(tmp_path):
     assert [r.run_id for r in result] == [run.run_id]
 
 
-def test_run_store_query_run_ids_in_memory_and_db(tmp_path):
+def test_run_store_query_run_ids_in_memory_and_db(tmp_path: Path) -> None:
     store = _make_store(tmp_path)
     expected = Run(Instance("job", {}), expected=True)
     _schedule(store, expected)

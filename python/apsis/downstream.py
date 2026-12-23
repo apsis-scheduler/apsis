@@ -6,6 +6,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
+import functools
 from ora import Time
 from typing import NamedTuple
 
@@ -219,6 +220,14 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
             if cursor is None or page[-1].timestamp < since - horizon:
                 return runs
 
+    @functools.cache
+    def group_expected() -> dict[str, list[Run]]:
+        """Returns the expected runs of each job, grouped once per tree."""
+        groups = defaultdict(list)
+        for r in run_store.get_expected_runs():
+            groups[r.inst.job_id].append(r)
+        return groups
+
     async def read_args(job_id: str, args: dict[str, str]) -> list[Run] | None:
         """Returns runs of `job_id` with `args`, newest first, or none if unusable."""
         try:
@@ -229,6 +238,13 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
         run_ids = run_store.get_run_ids(
             job_id, args=args if exact else None, with_args=args, limit=MAX_LOOKUP_RUNS + 1
         )
+        if run_ids is not None:
+            # expected runs aren't in the db
+            run_ids = set(run_ids) | {
+                r.run_id
+                for r in group_expected().get(job_id, ())
+                if (r.inst.args == args if exact else args.items() <= r.inst.args.items())
+            }
         await asyncio.sleep(0)
         if run_ids is None or len(run_ids) > MAX_LOOKUP_RUNS:
             return None

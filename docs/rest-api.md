@@ -96,10 +96,8 @@ Each INSTANCE is:
   runs have the args.  It is so for `root` when it has no args or too many runs
   have them, and for every job if the database lacks the indexes to find runs
   by args.
-- Other than RUN-ID, runs that are still only scheduled are listed only for a job read by schedule
-  time.
-- A dependent may not be listed if its job's conditions were changed after its
-  runs were created.
+- A dependent may not be listed if its job's params or conditions were changed
+  after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
 - `state` is `success` if any of the runs succeeded, else the state of the
   newest run.  `state_reason` is the reason for the newest run's last

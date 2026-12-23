@@ -571,6 +571,10 @@ class RunStore:
         """
         return list(self.__active_runs.values())
 
+    def get_expected_runs(self) -> list[Run]:
+        """Returns the expected runs, which are held only in memory."""
+        return list(self.__expected_runs.values())
+
     # FIXME: Remove `when` from the result; I think we don't use it.
     # FIXME: Remove `since`?
     def query(
