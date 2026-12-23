@@ -453,7 +453,8 @@ async def test_tree_finds_runs_by_args_at_any_time(
     monkeypatch.setattr(store.run_store, "query", reverse)
     (_, child) = (await store.tree(root)).nodes
 
-    assert [r.run_id for r in child.runs] == [r.run_id for r in runs]
+    # the run before the window is dropped for the later ones
+    assert [r.run_id for r in child.runs] == [r.run_id for r in runs[1:]]
 
 
 @pytest.mark.asyncio
@@ -530,7 +531,7 @@ async def test_tree_groups_expected_runs_once(
 
 
 @pytest.mark.asyncio
-async def test_tree_keeps_only_runs_in_the_window_if_any(tmp_path: Path) -> None:
+async def test_tree_drops_runs_before_the_window_if_any_are_later(tmp_path: Path) -> None:
     deps = {"root": (), "child": "root", "moved": "root"}
     store = Store(tmp_path / "apsis.db", deps)
     old = -30 * 86400
@@ -546,6 +547,22 @@ async def test_tree_keeps_only_runs_in_the_window_if_any(tmp_path: Path) -> None
 
     assert [[r.run_id for r in n.runs] for n in tree.nodes] == [[root.run_id], [run.run_id]]
     assert tree.nodes[1].state == State.failure
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+@pytest.mark.asyncio
+async def test_tree_judges_an_instance_by_a_rerun_after_the_window(
+    tmp_path: Path, state: str
+) -> None:
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"})
+    root = store.add("root")
+    first = store.add("child", state="error")
+    rerun = store.add("child", state=state, after=30 * 86400)
+
+    (_, child) = (await store.tree(root)).nodes
+
+    assert [r.run_id for r in child.runs] == [first.run_id, rerun.run_id]
+    assert child.state == State[state]
 
 
 @pytest.mark.asyncio

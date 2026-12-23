@@ -27,6 +27,8 @@ PAGE_RUNS = 200
 MAX_LOOKUP_RUNS = 10 * PAGE_RUNS
 # most lookups of one job by only some of its params before reading by schedule time instead
 MAX_PARTIAL_LOOKUPS = 50
+# most trees built at once
+MAX_TREE_BUILDS = 2
 
 # runs of each instance of a job and its instances under each parent
 Grouped = tuple[dict[Instance, list[Run]], dict[Instance, set[Instance]]]
@@ -283,8 +285,8 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
                 for r in reversed(runs):
                     insts[r.inst].append(r)
                 for inst, inst_runs in insts.items():
-                    # runs outside the window only count if none are inside
-                    insts[inst] = [r for r in inst_runs if in_window(r)] or inst_runs
+                    # runs before the window only count if none are later
+                    insts[inst] = [r for r in inst_runs if _window_time(r) >= since] or inst_runs
                     for parent in _get_upstream(insts[inst]):
                         under[parent].add(inst)
                 loaded[key] = insts, under

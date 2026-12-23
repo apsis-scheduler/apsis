@@ -85,10 +85,11 @@ Each INSTANCE is:
 - When a dependency passes at least one of the upstream job's args straight
   through, the dependent job's runs are found by those args, whenever they were
   scheduled, and `root`'s runs are found by its own args.  An instance found
-  this way lists only its runs scheduled around RUN-ID, or all of them if it has
-  none there.  Around RUN-ID means a schedule time from
-  `rerun.downstream.window_before`, three days by default, before that of RUN-ID
-  to `rerun.downstream.window_after`, seven days by default, after it.
+  this way lists only its runs scheduled from the start of the window around
+  RUN-ID onward, or all of them if it has none that late.  Around RUN-ID means a
+  schedule time from `rerun.downstream.window_before`, three days by default,
+  before that of RUN-ID to `rerun.downstream.window_after`, seven days by
+  default, after it.
 - Otherwise only runs scheduled around RUN-ID are listed.  This is so for a
   dependent job when the upstream job no longer exists, when one of its
   dependencies on the upstream job, or with a templated job ID, passes no arg

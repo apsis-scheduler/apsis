@@ -37,7 +37,6 @@ from apsis.lib.timing import Timer
 from apsis.lib.parse import parse_duration
 from apsis.lib.sys import to_signal
 from apsis.states import to_state
-from ..downstream import get_tree
 from ..jobs import JOB_RUNS_SUFFIX, jso_to_job
 from ..run_window import WindowUnavailable
 from ..runs import Instance, RunError, run_number
@@ -593,7 +592,7 @@ async def run_downstream(request: sanic.Request, run_id: str) -> sanic.HTTPRespo
     except LookupError:
         return error(f"unknown run {run_id}", 404)
 
-    tree = await get_tree(apsis.run_store, apsis.jobs, apsis.cfg, run)
+    tree = await apsis.get_downstream_tree(run)
     return response_json(tree.to_jso())
 
 

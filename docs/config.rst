@@ -130,10 +130,10 @@ must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
 The downstream tree of a run lists the job instances, a job and its args, that
 depend on it.  When a dependency passes at least one of the upstream job's args
 straight through, Apsis finds the dependent job's runs by those args, whenever
-they were scheduled, and lists only an instance's runs in a time window if it
-has any there.  Otherwise, such as when the dependency computes every arg with a
-template or when too many runs have those args, it only looks at runs in the
-window.  The window is the schedule times from
+they were scheduled, and lists only an instance's runs from the start of a time
+window onward if it has any that late.  Otherwise, such as when the dependency
+computes every arg with a template or when too many runs have those args, it only
+looks at runs in the window.  The window is the schedule times from
 ``rerun.downstream.window_before`` before to ``rerun.downstream.window_after``
 after that of the run asked about.  Both are durations, which default to three
 days and seven days.

@@ -13,6 +13,7 @@ import traceback
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
+from .downstream import MAX_TREE_BUILDS, Tree, get_tree
 from .host_group import config_host_groups
 from .jobs import Jobs, load_jobs_dir, diff_jobs_dirs
 from .lib.api import run_to_summary_jso
@@ -84,6 +85,8 @@ class Apsis:
         self.__action_tasks = TaskGroup(log)
         # Running program instances, keyed by run_id. Not persisted to DB.
         self._running_programs = {}
+        # limits the downstream trees being built at once
+        self.__tree_builds = asyncio.Semaphore(MAX_TREE_BUILDS)
 
         self.cfg = cfg
         # FIXME: This should go in `apsis.config.config_globals` or similar.
@@ -699,6 +702,11 @@ class Apsis:
         # Make sure the run ID is valid.
         self.run_store.get(run_id)
         return self.__db.run_log_db.query(run_id=run_id)
+
+    async def get_downstream_tree(self, run: Run) -> Tree:
+        """Builds the downstream tree of `run` once a tree build is free."""
+        async with self.__tree_builds:
+            return await get_tree(self.run_store, self.jobs, self.cfg, run)
 
     async def rerun(self, run, *, time=None, meta={}, user: str | None = None):
         """
