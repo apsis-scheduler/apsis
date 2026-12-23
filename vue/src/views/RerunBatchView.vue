@@ -19,6 +19,9 @@ div
         | Rerun failed
 
     div.skipped(v-if="skipped !== null") Skipped {{ skipped }} {{ skipped === 1 ? 'run' : 'runs' }}.
+    div.left-alone(v-if="leftAlone !== null")
+      | {{ leftAlone }} {{ leftAlone === '1' ? 'instance was' : 'instances were' }}
+      | left alone since {{ leftAlone === '1' ? 'it' : 'they' }} changed.
 
     Frame(title="Runs")
       RunTree(:rows="rows")
@@ -106,6 +109,12 @@ export default {
   },
 
   computed: {
+    // number of instances the rerun which started this batch left alone, from the query
+    leftAlone() {
+      const changed = String(this.$route.query.changed)
+      return /^[1-9][0-9]*$/.test(changed) ? changed : null
+    },
+
     // true while another read may show something new
     unfinished() {
       if (this.batch === null)
@@ -275,11 +284,12 @@ export default {
     /**
      * Goes to the page of a rerun batch.
      *
-     * @param {{id: string}} batch
+     * @param {{id: string, changed: Object[]}} batch
      * @returns {void}
      */
-    showBatch({ id }) {
-      this.$router.push({ name: 'rerun-batch', params: { batch_id: id } })
+    showBatch({ id, changed }) {
+      const query = changed.length > 0 ? { changed: changed.length } : {}
+      this.$router.push({ name: 'rerun-batch', params: { batch_id: id }, query })
     },
   },
 
@@ -325,7 +335,7 @@ export default {
   text-transform: uppercase;
 }
 
-.skipped {
+.skipped, .left-alone {
   margin-bottom: 1rem;
 }
 

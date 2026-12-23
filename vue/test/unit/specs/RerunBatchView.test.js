@@ -100,6 +100,7 @@ const text = el => el.textContent.replace(/\s+/g, ' ').trim()
 const find = selector => vm.$el.querySelector(selector)
 const all = selector => Array.from(vm.$el.querySelectorAll(selector))
 const states = () => all('li .state .name').map(text)
+const leftAlone = () => find('.left-alone') && text(find('.left-alone'))
 const urls = () => fetches.map(f => f.url)
 const errors = () => store.state.errors.errors.map(e => e.message)
 const batchUrl = id => 'http://localhost/api/v1/rerun_batches/' + id
@@ -454,19 +455,45 @@ describe('rerun batch page', () => {
     expect(urls()).toEqual([START_URL])
   })
 
-  test('sending from the panel goes to the page of the new batch', async () => {
-    await respond(batch(FINISHED))
-    await openPanel('success')
-    find('.submit').click()
-    await flush()
-    await respond(ok({show_run_id: 'r201', rerun_batch: {id: 'b42', run_ids: ['r201'], changed: []}}))
+  for (const [count, query, line] of [
+    [0, '', null],
+    [1, '?changed=1', '1 instance was left alone since it changed.'],
+    [3, '?changed=3', '3 instances were left alone since they changed.'],
+  ])
+    test(`sending from the panel goes to the page of the new batch, with ${count} changed`, async () => {
+      await respond(batch(FINISHED))
+      await openPanel('success')
+      find('.submit').click()
+      await flush()
+      const changed = Array(count).fill(ROOT)
+      await respond(ok({show_run_id: 'r201', rerun_batch: {id: 'b42', run_ids: ['r201'], changed}}))
 
-    expect(router.currentRoute.path).toBe('/batches/b42')
-    expect(find('.rerun-panel')).toBe(null)
-    expect(urls()).toEqual([batchUrl('b42')])
-    await respond(batch(WAITING, {id: 'b42'}))
-    expect(text(find('.title'))).toBe('Rerun batch b42')
-    expect(states()).toEqual(['running', 'waiting'])
+      expect(router.currentRoute.fullPath).toBe('/batches/b42' + query)
+      expect(find('.rerun-panel')).toBe(null)
+      // api urls keep the query of the page
+      expect(urls()).toEqual([batchUrl('b42') + query])
+      await respond(batch(WAITING, {id: 'b42'}))
+      expect(text(find('.title'))).toBe('Rerun batch b42')
+      expect(states()).toEqual(['running', 'waiting'])
+      expect(leftAlone()).toBe(line)
+
+      await go('/batches/b43')
+      await respond(batch(WAITING, {id: 'b43'}))
+      expect(leftAlone()).toBe(null)
+    })
+
+  test('only a whole number above zero in the query says instances were left alone', async () => {
+    // opened straight from the url, as after a reload
+    await leave()
+    fetches = []
+    await go('/batches/b41?changed=2')
+    await respond(batch(FINISHED))
+    expect(leftAlone()).toBe('2 instances were left alone since they changed.')
+
+    for (const query of ['', '=0', '=-1', '=1.5', '=2x', '=1&changed=2']) {
+      await go('/batches/b41?changed' + query)
+      expect([query, leftAlone()]).toEqual([query, null])
+    }
   })
 
   test('moving to another batch drops the panel and a run read in flight', async () => {
