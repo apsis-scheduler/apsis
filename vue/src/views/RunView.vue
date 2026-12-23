@@ -119,9 +119,15 @@ div
       div
         table.fields.run-log
           tbody
-            tr(v-for="rec of runLog" :key="rec.timestamp + rec.message")
+            tr(v-for="rec of logLines" :key="rec.timestamp + rec.message")
               th: Timestamp(:time="rec.timestamp")
-              td {{ rec.message }}
+              td
+                | {{ rec.before }}
+                template(v-if="rec.batchId")
+                  router-link.run-link(
+                    :to="{ name: 'rerun-batch', params: { batch_id: rec.batchId } }"
+                  ) {{ rec.batchId }}
+                  | {{ rec.after }}
 
     Frame(title="Dependencies")
       RunDependencies(:run="run")
@@ -269,6 +275,15 @@ export default {
 
     rerunChanges() {
       return this.run && this.run.meta && this.run.meta.rerun_changes
+    },
+
+    // the run log, each message split around the batch id after "rerun batch"
+    logLines() {
+      return (this.runLog || []).map(rec => {
+        const match = rec.message.match(/^([^]*?\brerun batch )(b[1-9][0-9]*)\b([^]*)$/)
+        const [before, batchId, after] = match ? match.slice(1) : [rec.message]
+        return {...rec, before, batchId, after}
+      })
     },
   },
 

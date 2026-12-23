@@ -6,7 +6,7 @@ jest.mock('@/websocket.js', () => ({
 }))
 
 test('list pages set the title and other pages leave it to the view', async () => {
-  for (const [path, title] of [['/agents', 'agents'], ['/jobs', 'jobs'], ['/runs', 'runs']]) {
+  for (const [path, title] of [['/agents', 'agents'], ['/jobs', 'jobs'], ['/runs', 'runs'], ['/batches', 'batches']]) {
     await router.push(path)
     expect(document.title).toEqual(title + ' - apsis')
   }

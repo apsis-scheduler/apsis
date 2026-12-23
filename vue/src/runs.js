@@ -249,6 +249,12 @@ export const OPERATIONS = {
   'error'       : ['rerun', 'mark success', 'mark failure', 'mark skipped'],
 }
 
+// what the pages call each rerun batch choice
+export const CHOICE_NAMES = {
+  'not-succeeded': 'failed, errored or skipped',
+  'always': 'all',
+}
+
 export function sortStates(states) {
   return sortBy(states, s => STATES.indexOf(s))
 }

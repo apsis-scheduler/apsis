@@ -898,6 +898,7 @@ class Apsis:
                         "choice": choice,
                         "run_ids": [],
                     }
+                    self.run_log.info(run, by_user(f"started rerun batch {batch.batch_id}", user))
                 conds = new_run.conds or []
                 # each pinned run once, in order
                 waits = list(
@@ -941,6 +942,9 @@ class Apsis:
         if pinned:
             first.meta["rerun_batch"].setdefault("pinned", {})[run_id] = list(pinned)
         self.run_store.update(first, now())
+        if header is not None:
+            # the first run was published before it had the header
+            self.summary_publisher.publish(messages.make_run_transition(first))
 
     def __get_batch_first(self, batch_id: str) -> Run:
         """Returns the first run of rerun batch `batch_id`, whose number is in the ID."""

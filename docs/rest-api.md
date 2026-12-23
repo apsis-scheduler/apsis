@@ -102,6 +102,10 @@ first run's also has `user`, `time`, the `run_id` asked about, the `choice`, and
 skipped if the run it waits on, after its retries, doesn't end in a state it
 accepts.
 
+A run summary of a run in a batch has `rerun_batch`, which is that metadata
+without `run_ids` and `pinned`.  When the batch is created, the log of the
+`run_id` asked about says it started the batch.
+
 `apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
 reruns it, sending as `include` the instances the printed tree includes.
 `--yes` skips the question, and `--downstream-only` leaves RUN-ID out.
@@ -199,6 +203,7 @@ response = {
       "times": {"schedule": "TIME", ...},
       "labels": ["LABEL", ...],
       "dependencies": [["JOB-ID", {"PARAM": "VALUE", ...}], ...],
+      "rerun_batch": {"id": "bN"},
       "pinned": ["RUN-ID", ...]
     },
     ...

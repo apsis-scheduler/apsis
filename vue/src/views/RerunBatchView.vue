@@ -68,16 +68,11 @@ import State from '@/components/State'
 import Timestamp from '@/components/Timestamp'
 import { instanceKey } from '@/downstream'
 import { setTitle } from '@/page'
-import { isComplete, sortStates } from '@/runs'
+import { CHOICE_NAMES, isComplete, sortStates } from '@/runs'
 import store from '@/store'
 
 // ms from the end of one read of an unfinished batch to the next
 const POLL_INTERVAL = 3000
-
-const CHOICE_NAMES = {
-  'not-succeeded': 'failed, errored or skipped',
-  'always': 'all',
-}
 
 export default {
   props: ['batch_id'],

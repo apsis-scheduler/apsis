@@ -859,9 +859,11 @@ class RunSummaryDB:
         )
         self.__connection.connection.commit()
 
-    def query(self, min_timestamp: ora.Time | None = None) -> Iterator[list[str]]:
+    def query(
+        self, min_timestamp: ora.Time | None = None, *, rerun_batches: bool = False
+    ) -> Iterator[list[str]]:
         """
-        Yields run summary payloads newest first, one list per DB page.
+        Yields pages of run summary payloads newest first, batch runs only if `rerun_batches`.
         """
         # Use independent paged queries to prevent holding a read cursor across the yield, which seems to cause
         # write-lock errors when paired with litestream. Note that his problem isn't fully understood and hasn't been
@@ -871,10 +873,16 @@ class RunSummaryDB:
         # fetch from a static snapshot; when summary timestamps are updated mid-iteration they will be missing from the
         # query. This is ok because the websocket summary endpoint replays all new updates during the query using the
         # summary publisher.
+        payload = self.TABLE.c.payload
+        if rerun_batches:
+            # null outside a batch so that a page still reads a fixed number of rows
+            batch = sa.func.json_extract(payload, "$.run_summary.rerun_batch")
+            payload = sa.case((batch.is_not(None), payload))
+
         max_ts = None
         while True:
             with self.__engine.begin() as conn:
-                stmt = sa.select(self.TABLE.c.timestamp, self.TABLE.c.payload)
+                stmt = sa.select(self.TABLE.c.timestamp, payload)
                 if min_timestamp is not None:
                     stmt = stmt.where(self.TABLE.c.timestamp >= dump_time(min_timestamp))
                 if max_ts is not None:
@@ -888,7 +896,7 @@ class RunSummaryDB:
 
             max_ts = rows[-1][0]
             count = len(rows)
-            payloads = [r[1] for r in rows]
+            payloads = [r[1] for r in rows if r[1] is not None]
             del rows
 
             yield payloads

@@ -9,6 +9,7 @@ from typing import Any
 import ora
 import pytest
 import rich.console
+import ujson
 
 from apsis.apsis import Apsis
 from apsis.cmdline import THEME, format_time, print_batch_tree, print_rerun_batch
@@ -139,6 +140,45 @@ async def test_instance_with_an_expected_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_summaries_of_batch(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+
+    with apsis.summary_publisher.subscription() as sub:
+        batch = await apsis.rerun_batch(a, "not-succeeded", user="alice")
+        # a browser keeps the last summary it gets of each run
+        sent = {m["run_summary"]["run_id"]: m["run_summary"] for m in sub.drain()}
+
+    ids = {"id": batch.batch_id}
+    header = ids | {"user": "alice", "run_id": a.run_id, "choice": "not-succeeded"}
+    first, *rest = (sent[r]["rerun_batch"] for r in batch.run_ids)
+    assert first == header | {"time": first["time"]}
+    assert rest == [ids, ids]
+    # a browser that connects later gets the stored summaries
+    summaries = apsis.run_store.get_summaries([a.run_id, *batch.run_ids])
+    old, *new = (ujson.loads(s)["run_summary"] for s in summaries)
+    assert "rerun_batch" not in old
+    assert [r["rerun_batch"] for r in new] == [first, *rest]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_start_run_only_gets_a_log_line(tmp_path: Path) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+
+    def stored() -> tuple:
+        run = db.run_db.get(a.run_id)
+        return run.state, run.timestamp, run.times, run.meta
+
+    before, log = stored(), run_log(apsis, a.run_id)
+
+    batch = await apsis.rerun_batch(a, "not-succeeded", user="alice")
+
+    assert stored() == before
+    assert run_log(apsis, a.run_id) == [*log, f"started rerun batch {batch.batch_id} by alice"]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
 async def test_root_that_depends_on_itself(tmp_path: Path) -> None:
     apsis, db, _ = await _make_apsis(tmp_path)
     dep = {"type": "dependency", "job_id": "loop"}
@@ -202,6 +242,7 @@ async def test_cancelled_caller_gets_the_whole_batch(tmp_path: Path) -> None:
         (new_id,) = _job_runs(apsis, job_id) - {old.run_id}
         new_ids.append(new_id)
     assert db.run_db.get(new_ids[0]).meta["rerun_batch"]["run_ids"] == new_ids
+    assert run_log(apsis, olds[0].run_id).count(f"started rerun batch b{new_ids[0][1:]}") == 1
     # skipping the waiting runs leaves nothing running
     for run in apsis.run_store.query(state=State.waiting)[1]:
         await apsis.skip(run)

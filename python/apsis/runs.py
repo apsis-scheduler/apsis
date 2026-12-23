@@ -809,6 +809,11 @@ class RunStore:
 
         yield from self.__summary_db.query(min_timestamp=self.__min_timestamp())
 
+    def batch_summaries(self) -> Iterator[list[str]]:
+        """Yields pages of summary messages of rerun batch runs in the lookback window."""
+        # expected runs are never in a batch
+        return self.__summary_db.query(min_timestamp=self.__min_timestamp(), rerun_batches=True)
+
     def expected_summaries(self, job_ids: frozenset[str]) -> list[str]:
         """
         Returns summary messages of expected runs of `job_ids`.

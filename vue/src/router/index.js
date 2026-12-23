@@ -6,6 +6,7 @@ import { setTitle } from '@/page'
 import AgentsView   from '@/views/AgentsView'
 import JobView      from '@/views/JobView'
 import JobsView     from '@/views/JobsView'
+import RerunBatchesView from '@/views/RerunBatchesView'
 import RerunBatchView from '@/views/RerunBatchView'
 import RunView      from '@/views/RunView'
 import RunsView     from '@/views/RunsView'
@@ -50,6 +51,12 @@ const router = new Router({
       name: 'runs-list',
       meta: { title: 'runs' },
       component: RunsView,
+    },
+    {
+      path: '/batches',
+      name: 'rerun-batches',
+      meta: { title: 'batches' },
+      component: RerunBatchesView,
     },
     {
       path: '/batches/:batch_id',

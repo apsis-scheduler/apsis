@@ -298,6 +298,8 @@ def test_retries_in_batch(tmp_path: Path) -> None:
             (child_retry, [new_source]),
         ]
         assert read["counts"] == {"failure": 2, "success": 3}
+        # retries carry the id in their summaries
+        assert [r["rerun_batch"] for r in read["runs"][1:]] == [{"id": batch["id"]}] * 4
 
         # a rerun by a person doesn't join the batch
         rerun = svc.client.rerun(new_child)

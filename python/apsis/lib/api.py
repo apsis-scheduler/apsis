@@ -260,6 +260,11 @@ def run_to_summary_jso(run):
     if run.expected:
         jso["expected"] = run.expected
 
+    batch = run.meta.get("rerun_batch")
+    if batch is not None:
+        # the lists of runs in the header get long so leave them out
+        jso["rerun_batch"] = {k: v for k, v in batch.items() if k not in {"run_ids", "pinned"}}
+
     if run.conds is not None:
         deps = [[c.job_id, c.args] for c in run.conds if isinstance(c, Dependency)]
         if len(deps) > 0:
