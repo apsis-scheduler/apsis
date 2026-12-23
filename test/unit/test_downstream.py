@@ -123,6 +123,14 @@ def test_state_reason_of_a_success_followed_by_a_failure():
     assert node.to_jso()["state_reason"] is None
 
 
+def test_state_reason_of_a_failure_followed_by_an_expected_run() -> None:
+    node = _node("job", "failure", "scheduled")
+    node.runs[0].meta["state_reason"] = "broke"
+    node.runs[1].expected = True
+
+    assert node.to_jso()["state_reason"] == "broke"
+
+
 # -------------------------------------------------------------------------------
 
 
@@ -458,22 +466,29 @@ async def test_tree_root_holds_a_scheduled_run(tmp_path: Path) -> None:
     (root,) = (await store.tree(asked)).nodes
 
     assert [r.run_id for r in root.runs] == [older.run_id, asked.run_id]
-    assert root.state == State.scheduled
+    assert root.state == State.failure
 
 
 @pytest.mark.parametrize(
-    "runs",
+    "runs, state, not_succeeded, always",
     [
         # state, days after the root, and whether held in memory only
-        [("scheduled", 0, True)],
-        [("failure", 0, False), ("scheduled", 0, True)],
-        [("success", 0, False), ("scheduled", 0, True)],
-        [("failure", -30, False), ("scheduled", 0, True)],
+        ([("scheduled", 0, True)], "scheduled", "in-flight", "in-flight"),
+        ([("failure", 0, False), ("scheduled", 0, True)], "failure", None, None),
+        ([("success", 0, False), ("scheduled", 0, True)], "success", "succeeded", None),
+        # scheduled by a person or a retry
+        ([("failure", 0, False), ("scheduled", 0, False)], "scheduled", "in-flight", "in-flight"),
+        # the failure is outside the window so isn't one of the instance's runs
+        ([("failure", -30, False), ("scheduled", 0, True)], "scheduled", "in-flight", "in-flight"),
     ],
 )
 @pytest.mark.asyncio
-async def test_tree_leaves_out_a_scheduled_instance_as_in_flight(
-    tmp_path: Path, runs: list[tuple[str, int, bool]]
+async def test_tree_judges_an_instance_with_a_scheduled_run(
+    tmp_path: Path,
+    runs: list[tuple[str, int, bool]],
+    state: str,
+    not_succeeded: str | None,
+    always: str | None,
 ) -> None:
     store = Store(tmp_path / "apsis.db", {"root": (), "b": "root", "c": "b"})
     root = store.add("root")
@@ -485,8 +500,10 @@ async def test_tree_leaves_out_a_scheduled_instance_as_in_flight(
     assert [n.inst.job_id for n in tree.nodes] == ["root", "b", "c"]
     b = tree.nodes[1]
     assert [r.run_id for r in b.runs] == [r.run_id for r, days in added if days == 0]
-    for choice in CHOICES:
-        assert get_left_out(tree.nodes, choice) == {b.inst: LeftOut("in-flight")}
+    assert b.state == State[state]
+    for choice, reason in zip(CHOICES, (not_succeeded, always), strict=True):
+        expected = {} if reason is None else {b.inst: LeftOut(reason)}
+        assert get_left_out(tree.nodes, choice) == expected
 
 
 @pytest.mark.asyncio
@@ -684,3 +701,37 @@ async def test_tree_looks_up_a_job_once_for_each_args(
 
     assert [p.job_id for p in join.parents] == ["left", "right"]
     assert lookups == {"root": 1, "left": 1, "right": 1, "join": 1}
+
+
+@pytest.mark.parametrize("params, lookups, pages", [(["date"], 51, 0), (["date", "color"], 50, 1)])
+@pytest.mark.asyncio
+async def test_tree_caps_partial_lookups_of_a_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: list[str], lookups: int, pages: int
+) -> None:
+    deps = {"root": (), "up": "root", "down": "up"}
+    store = Store(tmp_path / "apsis.db", deps, computed=("root",), params={"down": params})
+    root = store.add("root")
+    color = "red" if "color" in params else None
+    dates = [f"d{i}" for i in range(51)]
+    for date in dates:
+        store.add("up", date, dep_date="today")
+        store.add("down", date, color=color, dep_date=date)
+
+    found, read = Counter(), Counter()
+    get_run_ids, query_page = store.run_store.get_run_ids, store.run_store.query_page
+
+    def count_ids(job_id: str, **kwargs: Any) -> list[str] | None:
+        found[job_id] += 1
+        return get_run_ids(job_id, **kwargs)
+
+    def count_pages(**kwargs: Any) -> tuple[list[Run], str | None]:
+        read[kwargs["job_id"]] += 1
+        return query_page(**kwargs)
+
+    monkeypatch.setattr(store.run_store, "get_run_ids", count_ids)
+    monkeypatch.setattr(store.run_store, "query_page", count_pages)
+    tree = await store.tree(root)
+
+    assert len(tree.nodes) == 1 + 2 * len(dates)
+    assert found["down"] == lookups
+    assert read["down"] == pages

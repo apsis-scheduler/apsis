@@ -95,13 +95,18 @@ Each INSTANCE is:
   straight through or has a constant arg that can't be parsed, or when too many
   runs have the args.  It is so for `root` when it has no args or too many runs
   have them, and for every job if the database lacks the indexes to find runs
-  by args.
+  by args.  Once a request has looked up a dependent job fifty times by only
+  some of its params, it is also so for any further such lookup of that job.
 - A dependent may not be listed if its job's params or conditions were changed
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
 - `state` is `success` if any of the runs succeeded, else the state of the
   newest run.  `state_reason` is the reason for the newest run's last
   transition if that run is in `state`, else null.
+- A run the scheduler has only scheduled doesn't count toward `state`,
+  `state_reason` or `in-flight` when the instance has other runs, so it doesn't
+  make the instance in flight.  A run scheduled by a person or a pending retry
+  does.
 - `rerun` is the job's `rerun` value.  It is null for `root` if its job no
   longer exists.
 

@@ -3,7 +3,7 @@ Job instances downstream of a run through dependency conditions.
 """
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
 import functools
@@ -25,6 +25,8 @@ CHOICES = ("not-succeeded", "always")
 PAGE_RUNS = 200
 # most runs looked up by args before reading by schedule time instead
 MAX_LOOKUP_RUNS = 10 * PAGE_RUNS
+# most lookups of one job by only some of its params before reading by schedule time instead
+MAX_PARTIAL_LOOKUPS = 50
 
 # runs of each instance of a job and its instances under each parent
 Grouped = tuple[dict[Instance, list[Run]], dict[Instance, set[Instance]]]
@@ -44,19 +46,29 @@ class Node:
     parents: list[Instance] = field(default_factory=list)
 
     @property
+    def newest_unexpected(self) -> Run | None:
+        """The newest run that isn't expected, or none."""
+        return next((r for r in reversed(self.runs) if not r.expected), None)
+
+    @property
+    def _deciding_run(self) -> Run:
+        """The newest run that isn't expected, or the newest run if all are."""
+        return self.newest_unexpected or self.runs[-1]
+
+    @property
     def state(self) -> State:
-        """Success if any run succeeded, else the state of the newest run."""
+        """Success if any run succeeded, else the state of the deciding run."""
         if any(r.state == State.success for r in self.runs):
             return State.success
-        return self.runs[-1].state
+        return self._deciding_run.state
 
     @property
     def in_flight(self) -> bool:
-        """True if the newest run isn't finished."""
-        return not self.runs[-1].state.finished
+        """True if the deciding run isn't finished."""
+        return not self._deciding_run.state.finished
 
     def to_jso(self) -> dict:
-        newest = self.runs[-1]
+        newest = self._deciding_run
         return {
             **_instance_to_jso(self.inst),
             "run_ids": [r.run_id for r in self.runs],
@@ -201,6 +213,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     horizon = get_horizon(cfg)
     max_runs = get_cfg(cfg, "rerun.downstream.max_runs", RERUN_MAX_RUNS)
     loaded = {}
+    partial_lookups = Counter()
 
     def in_window(run: Run) -> bool:
         """Returns true if `run` is in the schedule time window."""
@@ -235,6 +248,10 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
             exact = args.keys() >= jobs.get_job(job_id).params
         except LookupError:
             exact = False
+        if not exact:
+            if partial_lookups[job_id] == MAX_PARTIAL_LOOKUPS:
+                return None
+            partial_lookups[job_id] += 1
         run_ids = run_store.get_run_ids(
             job_id, args=args if exact else None, with_args=args, limit=MAX_LOOKUP_RUNS + 1
         )
