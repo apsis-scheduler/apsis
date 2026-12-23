@@ -315,6 +315,8 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     root = Node(run.inst, root_runs, rerun)
     nodes = {root.inst: root}
     walk = [root]
+    # nodes added from a window read, which may not have all of their runs
+    windowed = []
     truncated = False
     # walk grows as it goes
     for node in walk:
@@ -324,9 +326,13 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
             # the root's job was removed
             params = None
         children = {}
+        window_jobs = set()
         for job_id in jobs.get_dependents(node.inst.job_id):
             lookups = get_lookups(jobs.get_job(job_id), node.inst, params)
-            for insts, under in await find(job_id, lookups):
+            found = await find(job_id, lookups)
+            if found and found[0] is loaded.get((job_id, None)):
+                window_jobs.add(job_id)
+            for insts, under in found:
                 children |= {i: insts[i] for i in under.get(node.inst, ())}
 
         for inst in sorted(children):
@@ -337,6 +343,8 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
                 rerun = jobs.get_job(inst.job_id).get_rerun(cfg)
                 nodes[inst] = Node(inst, children[inst], rerun, node.depth + 1, [node.inst])
                 walk.append(nodes[inst])
+                if inst.job_id in window_jobs:
+                    windowed.append(nodes[inst])
         await asyncio.sleep(0)
 
     # any instance in the tree that a node depends on is a parent, the tree parent first
@@ -344,5 +352,11 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     for node in walk[1:]:
         others = _get_upstream(node.runs) & order.keys() - set(node.parents)
         node.parents += sorted(others, key=order.__getitem__)
+        await asyncio.sleep(0)
+
+    # give these the runs a lookup by args gives, after the parents so the edges don't change
+    for node in windowed:
+        if grouped := await load(node.inst.job_id, node.inst.args):
+            node.runs = grouped[0].get(node.inst, node.runs)
 
     return Tree(walk, truncated)

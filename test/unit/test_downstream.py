@@ -549,12 +549,14 @@ async def test_tree_drops_runs_before_the_window_if_any_are_later(tmp_path: Path
     assert tree.nodes[1].state == State.failure
 
 
+# found by args or by window
+@pytest.mark.parametrize("computed", [(), ("root",)])
 @pytest.mark.parametrize("state", ["success", "failure"])
 @pytest.mark.asyncio
 async def test_tree_judges_an_instance_by_a_rerun_after_the_window(
-    tmp_path: Path, state: str
+    tmp_path: Path, state: str, computed: tuple[str, ...]
 ) -> None:
-    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"})
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"}, computed=computed)
     root = store.add("root")
     first = store.add("child", state="error")
     rerun = store.add("child", state=state, after=30 * 86400)
@@ -563,6 +565,69 @@ async def test_tree_judges_an_instance_by_a_rerun_after_the_window(
 
     assert [r.run_id for r in child.runs] == [first.run_id, rerun.run_id]
     assert child.state == State[state]
+
+
+@pytest.mark.asyncio
+async def test_tree_looks_up_only_the_window_instances_it_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = {"root": (), "child": "root", "other": "root"}
+    store = Store(tmp_path / "apsis.db", deps, computed=("root",))
+    root = store.add("root")
+    store.add("child")
+    # depends on another instance of the root
+    store.add("child", "elsewhere")
+    # past the cap
+    store.add("other")
+
+    lookups = []
+    get_run_ids = store.run_store.get_run_ids
+
+    def record(job_id: str, **kwargs: Any) -> list[str] | None:
+        lookups.append((job_id, kwargs["args"]))
+        return get_run_ids(job_id, **kwargs)
+
+    monkeypatch.setattr(store.run_store, "get_run_ids", record)
+    tree = await store.tree(root, {"rerun": {"downstream": {"max_runs": 1}}})
+
+    assert tree.truncated
+    assert lookups == [("root", {"date": "today"}), ("child", {"date": "today"})]
+
+
+@pytest.mark.asyncio
+async def test_tree_keeps_the_parents_the_window_found(tmp_path: Path) -> None:
+    deps = {"root": (), "child": "root", "grandchild": "child"}
+    store = Store(tmp_path / "apsis.db", deps, computed=("root", "child"))
+    root = store.add("root")
+    for date in ("d1", "d2"):
+        store.add("child", date, dep_date="today")
+    first = store.add("grandchild", dep_date="d1")
+    # after the window and depends on another instance in the tree
+    rerun = store.add("grandchild", dep_date="d2", after=30 * 86400)
+
+    (*_, grandchild) = (await store.tree(root)).nodes
+
+    assert [r.run_id for r in grandchild.runs] == [first.run_id, rerun.run_id]
+    assert grandchild.parents == [_inst("child", date="d1")]
+
+
+@pytest.mark.asyncio
+async def test_tree_keeps_the_window_runs_for_too_many_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(apsis.downstream, "MAX_LOOKUP_RUNS", 2)
+    deps = {"root": (), "few": "root", "many": "root"}
+    store = Store(tmp_path / "apsis.db", deps, computed=("root",))
+    root = store.add("root")
+    few = [store.add("few", after=days * 86400) for days in (0, 30)]
+    many = [store.add("many", after=days * 86400) for days in (0, 0, 30)]
+
+    (_, *children) = (await store.tree(root)).nodes
+
+    assert [[r.run_id for r in n.runs] for n in children] == [
+        [r.run_id for r in few],
+        [r.run_id for r in many[:2]],
+    ]
 
 
 @pytest.mark.asyncio
@@ -720,7 +785,8 @@ async def test_tree_looks_up_a_job_once_for_each_args(
     assert lookups == {"root": 1, "left": 1, "right": 1, "join": 1}
 
 
-@pytest.mark.parametrize("params, lookups, pages", [(["date"], 51, 0), (["date", "color"], 50, 1)])
+# the instance read by window is then looked up by all of its args
+@pytest.mark.parametrize("params, lookups, pages", [(["date"], 51, 0), (["date", "color"], 51, 1)])
 @pytest.mark.asyncio
 async def test_tree_caps_partial_lookups_of_a_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: list[str], lookups: int, pages: int

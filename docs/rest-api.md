@@ -84,20 +84,24 @@ Each INSTANCE is:
   found under.  `root` has no parents.
 - When a dependency passes at least one of the upstream job's args straight
   through, the dependent job's runs are found by those args, whenever they were
-  scheduled, and `root`'s runs are found by its own args.  An instance found
-  this way lists only its runs scheduled from the start of the window around
+  scheduled, and `root`'s runs are found by its own args.
+- Otherwise a dependent is found only if a run of it that depends on the
+  upstream instance is scheduled around RUN-ID.  This is so for a dependent job
+  when the upstream job no longer exists, when one of its dependencies on the
+  upstream job, or with a templated job ID, passes no arg straight through or
+  has a constant arg that can't be parsed, or when too many runs have the args.
+  It is so for every job if the database lacks the indexes to find runs by args.
+  Once a request has looked up a dependent job fifty times by only some of its
+  params, it is also so for any further such lookup of that job.
+- An instance lists its runs scheduled from the start of the window around
   RUN-ID onward, or all of them if it has none that late.  Around RUN-ID means a
   schedule time from `rerun.downstream.window_before`, three days by default,
   before that of RUN-ID to `rerun.downstream.window_after`, seven days by
   default, after it.
-- Otherwise only runs scheduled around RUN-ID are listed.  This is so for a
-  dependent job when the upstream job no longer exists, when one of its
-  dependencies on the upstream job, or with a templated job ID, passes no arg
-  straight through or has a constant arg that can't be parsed, or when too many
-  runs have the args.  It is so for `root` when it has no args or too many runs
-  have them, and for every job if the database lacks the indexes to find runs
-  by args.  Once a request has looked up a dependent job fifty times by only
-  some of its params, it is also so for any further such lookup of that job.
+- Only runs scheduled around RUN-ID are listed for `root` when it has no args or
+  too many runs have them, for a dependent found around RUN-ID when its own args
+  can't be looked up, such as when too many runs have them, and for every
+  instance if the database lacks the indexes to find runs by args.
 - A dependent may not be listed if its job's params or conditions were changed
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
