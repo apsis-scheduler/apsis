@@ -400,6 +400,21 @@ def test_unprintable_env_name(tmp_path: Path) -> None:
         assert list(client.get("/api/v1/jobs/build/runs").json()["runs"]) == [run_id]
 
 
+def test_long_command(tmp_path: Path) -> None:
+    jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
+    with _alice(jobs, _cfg(tmp_path, command=True)) as (_, client):
+        run_id = _schedule(client, "build", LATER)
+        # the quote is never closed, so splitting it would give another error
+        body = {"changes": {"command": "x '".ljust(100_001, "y")}}
+
+        res = client.post(f"/api/v1/runs/{run_id}/rerun", json=body)
+
+        assert res.status_code == 400, res.text
+        assert res.json()["error"] == "command is longer than 100000 characters"
+        assert list(client.get("/api/v1/jobs/build/runs").json()["runs"]) == [run_id]
+        _rerun(client, run_id, command="x ".ljust(100_000, "y"))
+
+
 def test_proxy_user_is_normalised(tmp_path: Path) -> None:
     jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
     cfg = _cfg(tmp_path)

@@ -2,9 +2,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import rich.console
 import rich.prompt
 
 import apsis.cli
+import apsis.cmdline
 import apsis.service.client
 from apsis.downstream import Node, Tree
 from apsis.runs import Instance, Run
@@ -162,3 +164,44 @@ def test_rerun_change_confirm(
         apsis.cli.main()
     assert asked == [f"rerun the run {described} and 0 downstream instances?"]
     assert sent == []
+
+
+# a command with words that look like rich markup
+BRACKETS = "x '[/tmp/a]' 'a[b-z]*'"
+
+
+def _console() -> rich.console.Console:
+    return rich.console.Console(theme=apsis.cmdline.THEME, width=200)
+
+
+def test_print_run_log_brackets() -> None:
+    message = f"scheduled as rerun of r1 with command {BRACKETS!r}"
+    con = _console()
+
+    with con.capture() as capture:
+        log = [{"timestamp": "2026-01-01T00:00:00Z", "message": message}]
+        apsis.cmdline.print_run_log(log, con)
+
+    assert message in capture.get()
+
+
+@pytest.mark.parametrize(
+    "verbosity, shown",
+    [(0, f"procstar: {BRACKETS}"), (1, "['x', '[/tmp/a]', 'a[b-z]*']")],
+)
+def test_print_run_brackets(verbosity: int, shown: str) -> None:
+    run = {
+        "run_id": "r2",
+        "job_id": "job",
+        "args": {},
+        "program": {"type": "procstar", "argv": ["x", "[/tmp/a]", "a[b-z]*"], "str": BRACKETS},
+        "conds": [],
+        "state": "success",
+        "times": {"success": "2026-01-01T00:00:00Z"},
+    }
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_run(run, con, verbosity=verbosity, similar_runs=[])
+
+    assert shown in capture.get()

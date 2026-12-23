@@ -51,7 +51,9 @@ def test_bad_config(tmp_path: Path, changes: dict | list, message: str) -> None:
         check({"rerun": {"changes": changes}}, tmp_path)
 
 
-@pytest.mark.parametrize("changes", [None, {"users": None, "env": None}, {"env": {}}])
+@pytest.mark.parametrize(
+    "changes", [None, {"users": None, "env": None, "command": None}, {"env": {}}]
+)
 def test_empty_config(tmp_path: Path, changes: dict | None) -> None:
     cfg = check({"rerun": {"changes": changes}}, tmp_path)
     assert get_changeable(cfg, _run(["/opt/envs/old/bin/run"]), "alice", _program) == {}
@@ -293,7 +295,7 @@ async def test_env_with_command(tmp_path: Path) -> None:
     }
     assert (
         f"scheduled as rerun of {old.run_id} "
-        "with command '/opt/envs/x/bin/run b' and env new instead of x by alice"
+        "with command '/opt/envs/x/bin/run b' and env new by alice"
     ) in run_log(apsis, run.run_id)
     await apsis.shut_down()
 
@@ -312,14 +314,14 @@ async def test_log_cuts_long_command(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_log_escapes_old_env(tmp_path: Path) -> None:
+async def test_log_leaves_out_old_env_of_edit(tmp_path: Path) -> None:
     apsis, _, old = await _make_apsis(tmp_path)
 
-    run = await _rerun(apsis, old, "new", "'/opt/envs/x\ny/bin/run'")
+    run = await _rerun(apsis, old, "new", f"/opt/envs/{'x' * 1000}/bin/run")
 
-    shown = repr("'/opt/envs/x\ny/bin/run'")
-    message = f"scheduled as rerun of {old.run_id} with command {shown} and env new instead of "
-    assert message + repr("x\ny") in run_log(apsis, run.run_id)
+    shown = repr("/opt/envs/" + "x" * 90 + "...")
+    message = f"scheduled as rerun of {old.run_id} with command {shown} and env new"
+    assert message in run_log(apsis, run.run_id)
     await apsis.shut_down()
 
 

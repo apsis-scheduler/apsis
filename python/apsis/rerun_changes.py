@@ -18,6 +18,8 @@ from .runs import Run, RunError, join_args
 META_KEY = "rerun_changes"
 # the most of an edited command that goes in a run log line
 _LOG_LENGTH = 100
+# splitting a long word takes seconds and holds up everything else
+_MAX_COMMAND_LENGTH = 100_000
 
 
 def _may_change(cfg: dict, user: str | None) -> bool:
@@ -46,6 +48,8 @@ def _split_command(command: object) -> list[str]:
     # shlex reads stdin when given none
     if not isinstance(command, str):
         raise SchemaError("command must be a string")
+    if len(command) > _MAX_COMMAND_LENGTH:
+        raise RunError(f"command is longer than {_MAX_COMMAND_LENGTH} characters")
     if "\0" in command:
         raise RunError("command has a nul byte")
     try:
@@ -146,9 +150,13 @@ def describe_changes(changes: dict) -> str:
         parts.append(f"command {command!r}")
     if "env" in changes:
         env = changes["env"]
-        # the old name may come from an edited command
-        old = env["from"] if env["from"].isprintable() else repr(env["from"])
-        parts.append(f"env {env['to']} instead of {old}")
+        part = f"env {env['to']}"
+        # the old name of an edited command can be any length, so leave it out
+        if "command" not in changes:
+            # the old name is from the job, which may break the log line
+            old = env["from"] if env["from"].isprintable() else repr(env["from"])
+            part += f" instead of {old}"
+        parts.append(part)
     return " with " + " and ".join(parts)
 
 

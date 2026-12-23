@@ -155,10 +155,11 @@ request = {"changes": {"command": "STRING"}}
   the edited command, which has to match `rerun.changes.env.path`.
 - Each rerun starts from the job's command, so a rerun of an edited run keeps the
   edit only if `command` is sent again.
-- The log shows the edited command, cut short after 100 characters.
-- It is a 400 if the command edit is off, `STRING` isn't a string, can't be
-  split, has no program to run, or has a NUL byte, or the job is gone, doesn't
-  bind, or has no command list.
+- The log shows the edited command, cut short after 100 characters, and with
+  `env` it shows only the new env name.
+- It is a 400 if the command edit is off, `STRING` isn't a string, is longer than
+  100,000 characters, can't be split, has no program to run, or has a NUL byte,
+  or the job is gone, doesn't bind, or has no command list.
 
 `apsis rerun RUN-ID --command STRING` does the same for one RUN-ID, with the same
 limits on flags as `--env`.
