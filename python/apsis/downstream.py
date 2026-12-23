@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
 import functools
+from heapq import heappop, heappush
 from ora import Time
 from typing import NamedTuple
 
@@ -96,6 +97,8 @@ def get_left_out(
     """Returns the downstream instances that a `choice` rerun of `nodes[0]` leaves out."""
     # the root is always rerun
     downstream = nodes[1:]
+    # nodes in or under a cycle never get a place in the order
+    ordered = {n.inst for n in get_creation_order(nodes)}
 
     def get_reason(node: Node) -> str | None:
         if node.in_flight:
@@ -106,6 +109,8 @@ def get_left_out(
             return "never"
         if node.state == State.success and (choice == "not-succeeded" or node.rerun != "always"):
             return "succeeded"
+        if node.inst not in ordered:
+            return "cycle"
         return None
 
     left_out = {n.inst: LeftOut(r) for n in downstream if (r := get_reason(n)) is not None}
@@ -126,6 +131,50 @@ def get_left_out(
                     left_out[node.inst] = LeftOut("needs-parent", parent)
                     changed = True
     return left_out
+
+
+def get_creation_order(nodes: Sequence[Node]) -> list[Node]:
+    """Returns `nodes` with each after its parents among them, without any in or under a cycle."""
+    # work on walk order positions since instances are slow to hash
+    position = {n.inst: i for i, n in enumerate(nodes)}
+    children = [[] for _ in nodes]
+    # how many parents of each node are still to be taken
+    missing = [0] * len(nodes)
+    for i, node in enumerate(nodes):
+        for parent in node.parents:
+            if parent in position:
+                children[position[parent]].append(i)
+                missing[i] += 1
+
+    # nodes with nothing missing, sorted so this starts as a heap
+    ready = [i for i, count in enumerate(missing) if not count]
+    order = []
+    while ready:
+        i = heappop(ready)
+        order.append(nodes[i])
+        for child in children[i]:
+            missing[child] -= 1
+            if not missing[child]:
+                heappush(ready, child)
+    return order
+
+
+@dataclass
+class Batch:
+    """The runs a rerun batch created."""
+
+    batch_id: str | None = None
+    # in creation order
+    run_ids: list[str] = field(default_factory=list)
+    # instances left alone since their newest run isn't the one in the tree
+    changed: list[Instance] = field(default_factory=list)
+
+    def to_jso(self) -> dict:
+        return {
+            "id": self.batch_id,
+            "run_ids": self.run_ids,
+            "changed": [_instance_to_jso(i) for i in self.changed],
+        }
 
 
 @dataclass

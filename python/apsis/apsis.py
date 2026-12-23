@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Mapping, Set
 from functools import partial
 import gc
 import itertools
@@ -13,7 +14,15 @@ import traceback
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
-from .downstream import MAX_TREE_BUILDS, Tree, get_tree
+from .cond.dependency import Dependency, PinnedDependency, pin
+from .downstream import (
+    MAX_TREE_BUILDS,
+    Batch,
+    Tree,
+    get_creation_order,
+    get_left_out,
+    get_tree,
+)
 from .host_group import config_host_groups
 from .jobs import Jobs, load_jobs_dir, diff_jobs_dirs
 from .lib.api import run_to_summary_jso
@@ -28,8 +37,8 @@ from . import runs
 from .run_log import RunLog
 from .run_snapshot import snapshot_run
 from .running import _process_updates
-from .runs import Run, RunStore, RunError, MissingArgumentError, ExtraArgumentError
-from .runs import validate_args, bind
+from .runs import Instance, Run, RunStore, RunError, MissingArgumentError, ExtraArgumentError
+from .runs import validate_args, bind, run_number
 from .scheduled import ScheduledRuns
 from .scheduler import Scheduler, get_insts_to_schedule
 from .service import messages
@@ -467,7 +476,15 @@ class Apsis:
     # FIXME: Move the API elsewhere.
 
     async def schedule(
-        self, time, inst, *, expected=False, stop_time=None, meta={}, user: str | None = None
+        self,
+        time,
+        inst,
+        *,
+        expected=False,
+        stop_time=None,
+        meta: dict | None = None,
+        user: str | None = None,
+        pins: Mapping[Instance, str] | None = None,
     ):
         """
         Creates and schedules a new run.
@@ -483,6 +500,8 @@ class Apsis:
           Initial run metadata.
         :param user:
           If not none, user who scheduled the run, recorded in the run log.
+        :param pins:
+          Run ID to wait on for each upstream instance to pin.
         :return:
           The run, either scheduled or error.
         """
@@ -497,14 +516,14 @@ class Apsis:
         # Create the run and add it to the run store, which assigns it a run ID
         # and persists it.
         run = Run(inst, expected=expected)
-        run.meta.update(meta)
+        run.meta.update(meta or {})
         # runs that fail to validate or bind keep their schedule time
         run.times["schedule"] = times["schedule"]
         self.run_store.add(run)
 
         # Check that the run is valid and get it ready.
         try:
-            self.__bind(run)
+            self.__bind(run, pins or {})
             # Add the stop time, if any.
             if stop_time is not None:
                 times["stop"] = stop_time
@@ -644,20 +663,26 @@ class Apsis:
         """
         fresh = Run(run.inst)
         fresh.run_id = run.run_id
+        pins = {
+            Instance(c.job_id, c.args): c.run_id
+            for c in run.conds or ()
+            if isinstance(c, PinnedDependency)
+        }
         try:
-            self.__bind(fresh)
+            self.__bind(fresh, pins)
         except Exception as exc:
             raise RunError(f"can't refresh {run.run_id}: {exc}") from exc
         return fresh
 
-    def __bind(self, run: Run) -> None:
+    def __bind(self, run: Run, pins: Mapping[Instance, str]) -> None:
         """
-        Binds `run` to the current config of its job and attaches the job's
-        labels.
+        Binds `run` to the current config of its job, pins its dependencies on
+        the instances in `pins`, and attaches the job's labels.
         """
         job = self.jobs.get_job(run.inst.job_id)
         validate_args(run, job.params)
         bind(run, job, self.jobs)
+        run.conds = pin(run.conds, pins)
         run.meta["job"] = {"labels": job.meta.get("labels", [])}
 
     async def __cancel_wait(self, run: Run, operation: str) -> None:
@@ -708,7 +733,15 @@ class Apsis:
         async with self.__tree_builds:
             return await get_tree(self.run_store, self.jobs, self.cfg, run)
 
-    async def rerun(self, run, *, time=None, meta={}, user: str | None = None):
+    async def rerun(
+        self,
+        run: Run,
+        *,
+        time: Time | str | None = None,
+        meta: dict | None = None,
+        user: str | None = None,
+        pins: Mapping[Instance, str] | None = None,
+    ) -> Run:
         """
         Creates a rerun of `run`.
 
@@ -717,14 +750,117 @@ class Apsis:
           immediately.
         :param meta:
           Initial metadata for the rerun.
+        :param pins:
+          Run ID to wait on for each upstream instance to pin.
         """
         # Create the new run.
         log.info(f"rerun: {run.run_id} at {time or 'now'}")
         new_run = await self.schedule(
-            time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user
+            time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user, pins=pins
         )
         self.run_log.info(new_run, by_user(f"scheduled as rerun of {run.run_id}", user))
         return new_run
+
+    async def rerun_batch(
+        self,
+        run: Run,
+        choice: str,
+        *,
+        excluded: Set[Instance] = frozenset(),
+        rerun_root: bool = True,
+        user: str | None = None,
+    ) -> Batch:
+        """
+        Reruns `run` and the downstream instances a `choice` rerun includes,
+        each new run waiting on the new runs upstream of it.
+
+        :param excluded:
+          Downstream instances to leave out.
+        :param rerun_root:
+          If false, rerun only the downstream instances.
+        :raise RunError:
+          No runs were created.
+        """
+        tree = await get_tree(self.run_store, self.jobs, self.cfg, run)
+        root, *downstream = tree.nodes
+        left_out = get_left_out(tree.nodes, choice, excluded)
+        included = [n for n in downstream if n.inst not in left_out]
+        order = get_creation_order(([root] if rerun_root else []) + included)
+        insts = {n.inst for n in order}
+
+        batch = Batch()
+        header = {}
+        created = {}
+        try:
+            for node in order:
+                # don't stall the scheduler on a large batch
+                await asyncio.sleep(0)
+                if node is root:
+                    prior = run
+                else:
+                    # the same query a dependency waits with
+                    _, inst_runs = self.run_store.query(
+                        job_id=node.inst.job_id, args=node.inst.args, limit_lookback=False
+                    )
+                    prior = max(inst_runs, key=lambda r: run_number(r.run_id), default=None)
+                    # leave alone an instance whose newest run isn't the one in the tree
+                    if (
+                        prior is None
+                        or not prior.state.finished
+                        or prior.run_id != node.runs[-1].run_id
+                    ):
+                        batch.changed.append(node.inst)
+                        continue
+
+                meta = {"rerun_batch": {"id": batch.batch_id}} if batch.run_ids else {}
+                new_run = await self.rerun(prior, meta=meta, user=user, pins=created)
+                batch.run_ids.append(new_run.run_id)
+                if batch.batch_id is None:
+                    # the first run's number names the batch and it keeps the header
+                    batch.batch_id = f"b{run_number(new_run.run_id)}"
+                    header = {
+                        "id": batch.batch_id,
+                        "user": user,
+                        "time": str(now()),
+                        "run_id": run.run_id,
+                        "choice": choice,
+                        "run_ids": batch.run_ids,
+                    }
+                # save the list after each run so a hard stop can't lose it, getting the first run
+                # again since it may have finished and changed while yielding
+                _, first = self.run_store.get(batch.run_ids[0])
+                first.meta["rerun_batch"] = header
+                self.run_store.update(first, now())
+
+                conds = new_run.conds or []
+                # each pinned run once, in order
+                waits = list(
+                    dict.fromkeys(c.run_id for c in conds if isinstance(c, PinnedDependency))
+                )
+                msg = f"in rerun batch {batch.batch_id}"
+                if waits:
+                    msg += f", waits on {', '.join(waits)}"
+                self.run_log.info(new_run, msg)
+                for cond in conds:
+                    if type(cond) is Dependency:
+                        inst = Instance(cond.job_id, cond.args)
+                        if inst in insts and inst not in created:
+                            self.run_log.info(
+                                new_run,
+                                f"dependency on {inst} not pinned, it has no new run before this one",
+                            )
+                created[node.inst] = new_run.run_id
+        finally:
+            if batch.run_ids:
+                _, first = self.run_store.get(batch.run_ids[0])
+                for inst in batch.changed:
+                    self.run_log.info(
+                        first, f"not rerunning {inst}, its newest run isn't the one in the tree"
+                    )
+
+        if not batch.run_ids:
+            raise RunError(f"nothing to rerun downstream of {run.run_id}")
+        return batch
 
     async def stop_run(self, run, *, user: str | None = None):
         """

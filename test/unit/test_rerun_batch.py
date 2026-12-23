@@ -1,0 +1,153 @@
+"""
+Tests creating a rerun batch while other things happen.
+"""
+
+import asyncio
+from pathlib import Path
+
+import ora
+import pytest
+import rich.console
+
+from apsis.apsis import Apsis
+from apsis.cmdline import THEME, print_rerun_batch
+from apsis.cond.dependency import Dependency, PinnedDependency
+from apsis.config import check
+from apsis.jobs import InMemoryJobs, Jobs, jso_to_job
+from apsis.runs import Instance, Run
+from apsis.sqlite import SqliteDB
+from apsis.states import State
+from test.unit.test_refresh import run_log
+
+# -------------------------------------------------------------------------------
+
+NO_OP = {"type": "no-op"}
+
+
+def _chain(b_program: dict = NO_OP) -> InMemoryJobs:
+    """Returns jobs a, b which depends on a, and c which depends on b."""
+    conds = {
+        "a": (NO_OP, {"type": "const", "value": False}),
+        "b": (b_program, {"type": "dependency", "job_id": "a"}),
+        "c": (NO_OP, {"type": "dependency", "job_id": "b"}),
+    }
+    return InMemoryJobs(
+        [jso_to_job({"program": dict(p), "condition": [c]}, j) for j, (p, c) in conds.items()]
+    )
+
+
+async def _make_apsis(tmp_path: Path) -> tuple[Apsis, SqliteDB, list[Run]]:
+    """Returns an apsis with a waiting run of a and skipped runs of b and c."""
+    db_path = tmp_path / "apsis.db"
+    SqliteDB.create(db_path)
+    db = SqliteDB.open(db_path)
+    cfg = check({"job_dir": str(tmp_path), "database": str(db_path)}, tmp_path)
+    apsis = Apsis(cfg, _chain(), db)
+    runs = [await apsis.schedule(None, Instance(j, {})) for j in "abc"]
+    for run in runs[1:]:
+        await apsis.skip(run)
+    return apsis, db, runs
+
+
+def _job_runs(apsis: Apsis, job_id: str) -> set[str]:
+    return {r.run_id for r in apsis.run_store.query(job_id=job_id)[1]}
+
+
+async def _first_message(apsis: Apsis, job_id: str) -> None:
+    """Returns at the first event loop step after a run of `job_id` changes."""
+    with apsis.run_store.publisher.subscription(predicate=lambda m: m.job_id == job_id) as sub:
+        await anext(sub)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["rerun", "finished", "archived"])
+async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> None:
+    apsis, db, (a, b, _) = await _make_apsis(tmp_path)
+
+    async def change_b() -> set[str]:
+        """Changes the runs of b and returns the ones there should be."""
+        # the batch yields after creating its run of a
+        await _first_message(apsis, "a")
+        if change == "archived":
+            db.archive(tmp_path / "archive.db", [b.run_id])
+            return set()
+        other = await apsis.rerun(b, time=ora.now() + 3600)
+        if change == "finished":
+            await apsis.skip(other)
+        return {b.run_id, other.run_id}
+
+    b_runs, batch = await asyncio.gather(change_b(), apsis.rerun_batch(a, "not-succeeded"))
+
+    new_a, new_c = batch.run_ids
+    assert batch.changed == [Instance("b", {})]
+    assert _job_runs(apsis, "b") == b_runs
+    assert apsis.run_store.get(new_c)[1].conds == [Dependency("b")]
+    assert "not rerunning b(), its newest run isn't the one in the tree" in run_log(apsis, new_a)
+    not_pinned = "dependency on b() not pinned, it has no new run before this one"
+    assert not_pinned in run_log(apsis, new_c)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
+    apsis, db, (a, b, c) = await _make_apsis(tmp_path)
+
+    task = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded", user="alice"))
+    await _first_message(apsis, "b")
+    (new_a,) = _job_runs(apsis, "a") - {a.run_id}
+    (new_b,) = _job_runs(apsis, "b") - {b.run_id}
+    # already saved part way through, as a hard stop would leave it
+    header = db.run_db.get(new_a).meta["rerun_batch"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _job_runs(apsis, "c") == {c.run_id}
+    assert header | {"time": None} == {
+        "id": f"b{new_a[1:]}",
+        "user": "alice",
+        "time": None,
+        "run_id": a.run_id,
+        "choice": "not-succeeded",
+        "run_ids": [new_a, new_b],
+    }
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_run_that_fails_to_bind_joins_batch(tmp_path: Path) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+    program = {"type": "procstar-shell", "command": "{{ nope }}", "group_id": "default"}
+    apsis.jobs = Jobs(_chain(program), db.job_db)
+
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    _, new_b, new_c = (apsis.run_store.get(r)[1] for r in batch.run_ids)
+    assert new_b.state == State.error
+    assert new_b.meta["rerun_batch"] == {"id": batch.batch_id}
+    assert new_c.conds == [PinnedDependency("b", {}, run_id=new_b.run_id)]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_pinned_run_not_found(tmp_path: Path) -> None:
+    apsis, _, _ = await _make_apsis(tmp_path)
+    cond = PinnedDependency("a", {}, run_id="r999")
+
+    result = await cond.wait(apsis.run_store)
+
+    assert result == cond.Transition(State.error, "no run r999 of a()")
+    await apsis.shut_down()
+
+
+def test_print_changed() -> None:
+    con = rich.console.Console(theme=THEME)
+    batch = {"id": "b4", "run_ids": ["r4"], "changed": [{"job_id": "load", "args": {}}]}
+
+    with con.capture() as capture:
+        print_rerun_batch(batch, con)
+
+    assert capture.get().splitlines() == [
+        "rerun batch b4: r4",
+        "not rerun, newest run isn't the one in the tree: load()",
+    ]

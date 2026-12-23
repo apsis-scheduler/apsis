@@ -5,6 +5,7 @@ import logging
 import ora
 import re
 import sanic
+from sanic.exceptions import InvalidUsage
 import time
 import ujson
 from urllib.parse import unquote, parse_qs
@@ -34,9 +35,12 @@ from apsis.lib.api import (
 )
 import apsis.lib.itr
 from apsis.lib.timing import Timer
+from apsis.lib.json import check_schema
 from apsis.lib.parse import parse_duration
 from apsis.lib.sys import to_signal
 from apsis.states import to_state
+from ..downstream import CHOICES
+from ..exc import SchemaError
 from ..jobs import JOB_RUNS_SUFFIX, jso_to_job
 from ..run_window import WindowUnavailable
 from ..runs import Instance, RunError, run_number
@@ -480,6 +484,30 @@ async def run_start(request, run_id):
     return response_json({})
 
 
+def _parse_rerun_batch(body: dict) -> tuple[str, set[Instance], bool]:
+    """Returns the choice, left out instances, and whether to rerun the run of a batch request."""
+    with check_schema(body) as pop:
+        choice = pop("downstream")
+        exclude = pop("exclude", default=[])
+        rerun_root = pop("rerun_root", default=True)
+        if choice not in CHOICES:
+            raise ValueError(f"unknown downstream choice: {choice}")
+        if not isinstance(rerun_root, bool):
+            raise ValueError("rerun_root must be a boolean")
+        if not (
+            isinstance(exclude, list)
+            and all(
+                isinstance(e, dict)
+                and e.keys() == {"job_id", "args"}
+                and isinstance(e["job_id"], str)
+                and isinstance(e["args"], dict)
+                for e in exclude
+            )
+        ):
+            raise ValueError("exclude must be a list of objects with job_id and args")
+        return choice, {Instance(e["job_id"], e["args"]) for e in exclude}, rerun_root
+
+
 @API.route("/runs/<run_id>/rerun", methods={"POST"})
 async def run_rerun(request, run_id):
     state = request.app.apsis
@@ -487,6 +515,27 @@ async def run_rerun(request, run_id):
         _, run = state.run_store.get(run_id)
     except LookupError:
         return error(f"unknown run {run_id}", 404)
+
+    try:
+        body = request.json if request.body else {}
+    except InvalidUsage:
+        body = None
+    if not isinstance(body, dict):
+        return error("request body must be a JSON object", 400)
+    if "downstream" in body:
+        try:
+            choice, excluded, rerun_root = _parse_rerun_batch(body)
+            batch = await state.rerun_batch(
+                run, choice, excluded=excluded, rerun_root=rerun_root, user=request.ctx.user
+            )
+        except (SchemaError, RunError) as exc:
+            return error(str(exc), 400)
+        _, first = state.run_store.get(batch.run_ids[0])
+        jso = runs_to_jso(request.app, ora.now(), [first])
+        jso["show_run_id"] = first.run_id
+        jso["rerun_batch"] = batch.to_jso()
+        return response_json(jso)
+
     new_run = await state.rerun(run, user=request.ctx.user)
     jso = runs_to_jso(request.app, ora.now(), [new_run])
     # Let UIs know to show the new run.

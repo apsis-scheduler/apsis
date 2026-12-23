@@ -7,6 +7,7 @@ import asyncio
 import logging
 from ora import now, Time
 import random
+import rich.prompt
 import sys
 import ujson
 import yaml
@@ -181,16 +182,39 @@ def main():
         if args.downstream is not None:
             if len(args.run_id) > 1:
                 parser.error("--downstream takes one RUN-ID")
-            if not args.dry_run:
-                parser.error("--downstream needs --dry-run, it can't create runs yet")
-            tree = client.get_run_downstream(args.run_id[0])
+            if args.dry_run and (args.yes or args.downstream_only):
+                parser.error("--dry-run can't be used with --yes or --downstream-only")
+            if not (args.dry_run or args.yes or sys.stdin.isatty()):
+                parser.error("--downstream needs --yes when not on a terminal")
+            (run_id,) = args.run_id
+            tree = client.get_run_downstream(run_id)
+            if args.dry_run:
+                if args.format is None:
+                    apsis.cmdline.print_downstream(tree, args.downstream, con)
+                else:
+                    dump_format(tree, args.format)
+                return
+
+            # keep stdout for the formatted output alone
+            tree_con = con if args.format is None else apsis.cmdline.get_console(stderr=True)
+            apsis.cmdline.print_downstream(tree, args.downstream, tree_con)
+            if not args.yes:
+                root = "" if args.downstream_only else "the run and "
+                count = tree["counts"][args.downstream]
+                question = f"rerun {root}{count} downstream instances?"
+                if not rich.prompt.Confirm.ask(question, console=tree_con, default=False):
+                    raise SystemExit(1)
+            batch = client.rerun_batch(
+                run_id, args.downstream, rerun_root=not args.downstream_only
+            )["rerun_batch"]
             if args.format is None:
-                apsis.cmdline.print_downstream(tree, args.downstream, con)
+                apsis.cmdline.print_rerun_batch(batch, con)
             else:
-                dump_format(tree, args.format)
+                dump_format(batch, args.format)
             return
-        if args.dry_run:
-            parser.error("--dry-run needs --downstream")
+        for flag in ("dry_run", "downstream_only", "yes"):
+            if getattr(args, flag):
+                parser.error(f"--{flag.replace('_', '-')} needs --downstream")
 
         runs = [client.rerun(r) for r in args.run_id]
         for run in runs:
@@ -212,6 +236,12 @@ def main():
         action="store_true",
         help="show the downstream tree without rerunning anything",
     )
+    cmd.add_argument(
+        "--downstream-only",
+        action="store_true",
+        help="rerun the downstream runs but not RUN-ID itself",
+    )
+    cmd.add_argument("--yes", action="store_true", help="don't ask before rerunning downstream")
     add_dump_format_option(cmd)
 
     # --- command: run ------------------------------------------------

@@ -17,7 +17,17 @@ def test_runs_rejects_limit_below_one(monkeypatch, capsys, limit):
     [
         (["r1", "--dry-run"], "--dry-run needs --downstream"),
         (["r1", "r2", "--downstream", "always", "--dry-run"], "--downstream takes one RUN-ID"),
-        (["r1", "--downstream", "always"], "--downstream needs --dry-run"),
+        (["r1", "--downstream", "always"], "--downstream needs --yes when not on a terminal"),
+        (["r1", "--yes"], "--yes needs --downstream"),
+        (["r1", "--downstream-only"], "--downstream-only needs --downstream"),
+        (
+            ["r1", "--downstream", "always", "--dry-run", "--yes"],
+            "--dry-run can't be used with --yes",
+        ),
+        (
+            ["r1", "--downstream", "always", "--dry-run", "--downstream-only"],
+            "--dry-run can't be used with --yes or --downstream-only",
+        ),
     ],
 )
 def test_rerun_downstream_refused(

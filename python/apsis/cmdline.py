@@ -33,8 +33,8 @@ THEME = rich.theme.Theme(
 
 
 @apsis.lib.memo.memoize
-def get_console():
-    return rich.console.Console(theme=THEME)
+def get_console(*, stderr: bool = False) -> rich.console.Console:
+    return rich.console.Console(theme=THEME, stderr=stderr)
 
 
 # -------------------------------------------------------------------------------
@@ -273,7 +273,11 @@ def print_runs(runs, con, *, arg_style="separate"):
 
 
 # downstream left out reasons printed differently from their json values
-LEFT_OUT_TEXT = {"in-flight": "in flight", "never": "rerun: never"}
+LEFT_OUT_TEXT = {
+    "in-flight": "in flight",
+    "never": "rerun: never",
+    "cycle": "in a dependency cycle",
+}
 
 
 def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None:
@@ -318,6 +322,18 @@ def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None
     )
     if tree["truncated"]:
         con.print(f"the tree is cut short at {total} downstream instances", soft_wrap=True)
+
+
+def print_rerun_batch(batch: dict, con: rich.console.Console) -> None:
+    """
+    Prints a rerun batch from the API.
+    """
+    con.print(f"rerun batch {batch['id']}: [run]{' '.join(batch['run_ids'])}[/]", soft_wrap=True)
+    for inst in batch["changed"]:
+        con.print(
+            f"not rerun, newest run isn't the one in the tree: {format_instance(inst)}",
+            soft_wrap=True,
+        )
 
 
 def print_api_error(err, con):

@@ -41,6 +41,59 @@ required and may be omitted.
 
 
 
+### Rerun a run
+
+To rerun a run:
+```
+POST /api/v1/runs/RUN-ID/rerun
+response = {
+  "when": "TIME",
+  "runs": {"NEW-RUN-ID": RUN},
+  "show_run_id": "NEW-RUN-ID"
+}
+```
+
+To rerun it with the instances downstream of it, as one rerun batch:
+```
+POST /api/v1/runs/RUN-ID/rerun
+request = {
+  "downstream": "not-succeeded",
+  "exclude": [{"job_id": "JOB-ID", "args": {"PARAM": "VALUE", ...}}, ...],
+  "rerun_root": true
+}
+response = {
+  "when": "TIME",
+  "runs": {"NEW-RUN-ID": RUN},
+  "show_run_id": "NEW-RUN-ID",
+  "rerun_batch": {
+    "id": "bN",
+    "run_ids": ["NEW-RUN-ID", ...],
+    "changed": [{"job_id": "JOB-ID", "args": {...}}, ...]
+  }
+}
+```
+
+- `downstream` is `not-succeeded` or `always`.  The downstream tree below says
+  which instances each one includes.  Without `downstream`, only the run itself
+  is rerun.
+- `exclude` is optional and lists instances to leave out.
+- `rerun_root` is optional and true by default.  If false, RUN-ID itself isn't
+  rerun, only the downstream instances.
+- `run_ids` are the batch's runs in the order they were created.  The first one
+  is in `runs` and `show_run_id`, and its number is the number in `id`.
+- `changed` lists instances that were left alone because, when their turn came,
+  their newest run wasn't the one in the downstream tree, or they had no
+  finished newest run.
+- The request fails if it would create no runs.
+
+Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
+first run's also has `user`, `time`, the `run_id` asked about, the `choice`, and
+`run_ids`.
+
+`apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
+reruns it.  `--yes` skips the question, and `--downstream-only` leaves RUN-ID
+out.
+
 ### Downstream tree of a run
 
 To list the job instances, a job and its args, downstream of a run through
@@ -127,6 +180,7 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 - `never`: the job's `rerun` value is `never`
 - `succeeded`: the instance succeeded, and the choice is `not-succeeded` or the
   job's `rerun` value isn't `always`
+- `cycle`: the instance is in a dependency cycle, or under one in the tree
 - `needs-parent`: `parent` isn't being rerun
 
 The run itself is always rerun.  `counts` is the number of `instances` each

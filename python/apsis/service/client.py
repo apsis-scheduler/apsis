@@ -486,6 +486,23 @@ class Client:
         (run,) = self.__post("/api/v1/runs", run_id, "rerun", data={})["runs"].values()
         return run
 
+    def rerun_batch(
+        self,
+        run_id: str,
+        choice: str,
+        *,
+        exclude: list[dict] | None = None,
+        rerun_root: bool = True,
+    ) -> dict:
+        """
+        Reruns `run_id` and its downstream instances as one rerun batch.
+
+        :param exclude:
+          Instances to leave out, each with `job_id` and `args`.
+        """
+        data = {"downstream": choice, "exclude": exclude or [], "rerun_root": rerun_root}
+        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+
     def __schedule(self, time, job_spec, *, count=None, stop_time=None):
         time = "now" if time == "now" else str(Time(time))
         stop_time = None if stop_time is None else str(stop_time)

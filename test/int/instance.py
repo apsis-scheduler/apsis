@@ -243,17 +243,19 @@ class ApsisService:
         self.start_serve()
         self.wait_for_serve()
 
-    def run_apsis_cmd(self, *argv):
+    def run_apsis_cmd(self, *argv, stdin: int | None = None):
         """
         Runs an `apsis` subcommand against the running service.
 
+        :param stdin:
+          File descriptor for the command's stdin, by default this process's.
         :return:
           The return code and stdout.
         """
         port = self.tcp_port()
         assert self.srv_proc is not None
         argv = ["apsis", "--port", str(port), *(str(a) for a in argv)]
-        proc = subprocess.run(argv, stdout=subprocess.PIPE)
+        proc = subprocess.run(argv, stdin=stdin, stdout=subprocess.PIPE)
         logging.info(f"apsis returned: {proc.returncode} {proc.stdout}")
         return proc.returncode, proc.stdout
 

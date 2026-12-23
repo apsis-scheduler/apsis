@@ -5,6 +5,7 @@ Tests the downstream tree of a run and which of it a rerun includes.
 import asyncio
 from collections import Counter
 from collections.abc import Callable, Mapping
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,15 @@ import pytest
 
 import apsis.downstream
 from apsis.cond.dependency import Dependency
-from apsis.downstream import CHOICES, LeftOut, Node, get_left_out, get_lookups, get_tree
+from apsis.downstream import (
+    CHOICES,
+    LeftOut,
+    Node,
+    get_creation_order,
+    get_left_out,
+    get_lookups,
+    get_tree,
+)
 from apsis.jobs import InMemoryJobs, Job, Jobs
 from apsis.runs import Instance, Run, RunStore
 from apsis.sqlite import SqliteDB
@@ -44,6 +53,28 @@ def _needs(job_id: str) -> LeftOut:
 def _left_out(nodes: list[Node], choice: str, excluded: tuple[str, ...] = ()) -> dict:
     left_out = get_left_out(nodes, choice, {_inst(j) for j in excluded})
     return {i.job_id: l for i, l in left_out.items()}
+
+
+def test_creation_order() -> None:
+    # join depends on parents at two depths
+    nodes = [
+        _node("root", "failure", parents=()),
+        _node("join", "failure", parents=("root", "right")),
+        _node("left", "failure"),
+        _node("right", "failure", parents=("left",)),
+    ]
+
+    assert [n.inst.job_id for n in get_creation_order(nodes)] == ["root", "left", "right", "join"]
+
+
+def test_creation_order_against_walk_order() -> None:
+    # every node also depends on the one after it
+    names = [f"n{i}" for i in range(500)]
+    nodes = [_node("root", "failure", parents=())]
+    nodes += [_node(n, "failure", parents=("root", m)) for n, m in pairwise(names)]
+    nodes.append(_node(names[-1], "failure"))
+
+    assert [n.inst.job_id for n in get_creation_order(nodes)] == ["root", *reversed(names)]
 
 
 def test_rules_for_instances_that_did_not_succeed():
@@ -108,12 +139,36 @@ def test_parent_later_in_walk_order():
         return [
             _node("root", "failure", parents=()),
             _node("a", "failure", parents=("root", "b")),
-            _node("b", "failure", parents=("a",), rerun=rerun),
+            _node("b", "failure", rerun=rerun),
         ]
 
     assert _left_out(nodes("never"), "not-succeeded") == {"a": _needs("b"), "b": LeftOut("never")}
-    # a cycle on its own leaves nothing out
+    # a later parent on its own leaves nothing out
     assert _left_out(nodes("always"), "not-succeeded") == {}
+
+
+@pytest.mark.parametrize(
+    "parents, cycle",
+    [
+        # ping and pong depend on each other
+        ({"ping": ("root", "pong"), "pong": ("ping",)}, {"ping", "pong"}),
+        # loop depends on itself
+        ({"loop": ("root", "loop")}, {"loop"}),
+        # under also depends on the root but waits on the cycle
+        (
+            {"ping": ("root", "pong"), "pong": ("ping",), "under": ("root", "pong")},
+            {"ping", "pong", "under"},
+        ),
+        # beside shares only the root with the cycle
+        ({"beside": ("root",), "ping": ("root", "pong"), "pong": ("ping",)}, {"ping", "pong"}),
+    ],
+)
+def test_rules_for_cycles(parents: dict[str, tuple[str, ...]], cycle: set[str]) -> None:
+    nodes = [_node("root", "failure", parents=())]
+    nodes += [_node(j, "failure", parents=p) for j, p in parents.items()]
+
+    for choice in CHOICES:
+        assert _left_out(nodes, choice) == dict.fromkeys(cycle, LeftOut("cycle"))
 
 
 def test_state_reason_of_a_success_followed_by_a_failure():
