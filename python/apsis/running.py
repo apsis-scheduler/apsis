@@ -112,7 +112,10 @@ async def _schedule_retry(apsis: "Apsis", run: Run, retry: dict, time: Time) -> 
         apsis.run_log.exc(run, "scheduling retry failed")
         return None
     if batch is not None:
-        apsis.add_to_batch(batch["id"], new_run.run_id)
+        try:
+            apsis.add_to_batch(batch["id"], new_run.run_id)
+        except Exception:
+            apsis.run_log.exc(run, "adding retry to rerun batch failed")
     if new_run.state == State.error:
         apsis.run_log.info(run, f"retry {new_run.run_id} could not be scheduled")
         return None

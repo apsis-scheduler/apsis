@@ -217,7 +217,9 @@ instance that is also in the batch, a `pinned_dependency` condition takes the
 place of the dependency.  It waits for that one new run to reach one of the
 states of the dependency, so an older success doesn't count, and `exist` doesn't
 apply.  The wait follows automatic retries of that run, and if the run or its
-last retry finishes in some other state, the waiting run is skipped.  A retry of
+last retry finishes in some other state, the waiting run is skipped.  A run's
+conditions are waited on in order, so a batch run that also waits on something
+earlier in its list is skipped only once it gets to the pinned wait.  A retry of
 a run in a batch stays in the batch.  Other conditions stay as they are, and the
 run keeps its pinned waits through a jobs reload or a restart for as long as its
 job has the dependency.  Instances in a dependency cycle are left out of a batch

@@ -197,6 +197,28 @@ def test_skip_after_last_retry(tmp_path: Path) -> None:
         assert Time(tolerant_run["times"]["running"]) >= Time(last["times"]["failure"])
 
 
+def test_marked_while_retry_pending() -> None:
+    source = _job("source", program=_shell("exit 1"))
+    # the retry isn't due while the test runs
+    source.retry = Retry(1, 300)
+    jobs = [source, _job("child", "source", rerun="always")]
+    svc = _service(jobs)
+    with svc, svc.agent():
+        old_source, old_child = (_schedule(svc, j.job_id) for j in jobs)
+        svc.wait_run(old_source)
+        svc.client.skip(old_child)
+        batch = svc.client.rerun_batch(old_source, "always")["rerun_batch"]
+        new_source, new_child = batch["run_ids"]
+        # the wait has moved on to the retry once the failure shows
+        svc.wait_run(new_source)
+        retry_id = svc.get_run(new_source)["meta"]["retry"]["next"]
+
+        svc.client.mark(new_source, "success")
+        svc.client.skip(retry_id)
+
+        assert svc.wait_run(new_child)["state"] == "success"
+
+
 def test_retries_in_batch(tmp_path: Path) -> None:
     def flaky(name: str) -> dict:
         """Returns a program that fails once if the file `name` exists."""

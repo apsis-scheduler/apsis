@@ -323,6 +323,21 @@ async def test_pinned_run_not_found(tmp_path: Path) -> None:
     await apsis.shut_down()
 
 
+@pytest.mark.asyncio
+async def test_pinned_unfinished_state_passed(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    cond = PinnedDependency("a", {}, run_id=a.run_id, states=State.running)
+    wait = asyncio.ensure_future(cond.wait(apsis.run_store))
+    # the wait reads the run and blocks
+    await asyncio.sleep(0)
+
+    for state in (State.starting, State.running, State.success):
+        apsis._transition(a, state)
+
+    assert await wait is True
+    await apsis.shut_down()
+
+
 def test_print_changed() -> None:
     con = rich.console.Console(theme=THEME)
     batch = {"id": "b4", "run_ids": ["r4"], "changed": [{"job_id": "load", "args": {}}]}

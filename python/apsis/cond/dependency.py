@@ -201,8 +201,11 @@ class PinnedDependency(Dependency):
     async def wait(self, run_store: RunStore) -> bool | Condition.Transition:
         inst = Instance(self.job_id, self.args)
         run_id = self.run_id
-        # the filter follows run_id, so each run is subscribed to before it is read
-        with run_store.publisher.subscription(predicate=lambda m: m.run_id == run_id) as sub:
+        # a run can go through these and move on before the wait wakes
+        passing = self.states & UNFINISHED_STATES
+        with run_store.publisher.subscription(
+            predicate=lambda m: m.job_id == self.job_id and m.args == self.args
+        ) as sub:
             while True:
                 try:
                     _, run = run_store.get(run_id)
@@ -218,7 +221,11 @@ class PinnedDependency(Dependency):
                         State.skipped, f"upstream run {run_id} of {inst} is {run.state.name}"
                     )
                 else:
-                    await anext(sub)
+                    msgs = [await anext(sub), *sub.drain()]
+                    if any(m.run_id == run_id and m.state in passing for m in msgs):
+                        return True
+                    # start again from the pinned run since it may have been marked
+                    run_id = self.run_id
 
 
 def pin(conds: Sequence[Condition], run_ids: Mapping[Instance, str]) -> list[Condition]:
