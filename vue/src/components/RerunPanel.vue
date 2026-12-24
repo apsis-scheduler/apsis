@@ -95,6 +95,7 @@ import {
   getTicked, getTickedBelow, getTreeRows, instanceKey, instanceName,
 } from '@/downstream'
 import { showNewRun } from '@/page'
+import store from '@/store'
 
 const CHOICES = [
   {
@@ -233,9 +234,10 @@ export default {
       ).length
     },
 
-    // a page which asked for this run unticked sends nothing until the tree says if it can be
+    // rerun failed sends nothing while the tree is being read, and a page which asked
+    // for this run unticked sends nothing until the tree says if it can be
     held() {
-      return !this.tickRoot && !this.tree
+      return (this.rerunFailed && this.tree === null) || (!this.tickRoot && !this.tree)
     },
 
     downstreamCount() {
@@ -323,6 +325,19 @@ export default {
       }
     },
 
+    /**
+     * Shows why a send failed, as a page error if the panel is gone.
+     *
+     * @param {string} message
+     * @returns {void}
+     */
+    fail(message) {
+      if (this.abort.signal.aborted)
+        store.state.errors.push('rerun ' + this.run.run_id + ': ' + message)
+      else
+        this.error = message
+    },
+
     async send() {
       // a second click can land before the button is disabled
       if (this.sending)
@@ -347,12 +362,13 @@ export default {
       try {
         const response = await fetch(api.getRerunUrl(this.run.run_id), options)
         const reply = response.ok ? await response.json() : await response.text()
-        if (this.abort.signal.aborted)
-          return
         if (!response.ok) {
-          this.error = errorMessage(reply)
+          // a proxy in front of the server may reply with no body
+          this.fail(errorMessage(reply) || 'the server replied with status ' + response.status)
           return
         }
+        if (this.abort.signal.aborted)
+          return
         if (reply.rerun_batch)
           this.$emit('sent', reply.rerun_batch)
         this.close()
@@ -360,8 +376,7 @@ export default {
           showNewRun(this.$router, reply)
       }
       catch (err) {
-        if (!this.abort.signal.aborted)
-          this.error = String(err)
+        this.fail(String(err))
       }
       finally {
         this.sending = false
@@ -485,9 +500,9 @@ fieldset {
     }
   }
 
-  // else it wraps at every word, and wider would not fit a narrow screen
+  // keeps the hidden hover from scrolling the panel sideways
   .tooltiptext {
-    width: 24ch;
+    width: 18ch;
   }
 }
 
@@ -517,6 +532,14 @@ fieldset {
 @media (max-width: 600px) {
   .tree-row {
     flex-wrap: wrap;
+    // indents each wrapped line past the box, so that it starts under the job
+    padding-left: calc(20px + 1ch);
+    // keeps the box on the first line, level with the tree's arrow
+    align-items: flex-start;
+
+    input {
+      margin-left: calc(-16px - 1ch);
+    }
 
     // leaves room for the box only, so that the rest wraps
     .instance {
@@ -526,7 +549,6 @@ fieldset {
     .state {
       order: 1;
       width: auto;
-      padding-left: 3ch;
     }
 
     .run-link {
@@ -539,7 +561,10 @@ fieldset {
   padding: 12px 24px;
   border-top: 1px solid $global-frame-color;
 
+  // a long reply scrolls here, so that the buttons stay in view
   .error-message {
+    max-height: 30vh;
+    overflow: auto;
     margin: 0 0 8px 0;
   }
 

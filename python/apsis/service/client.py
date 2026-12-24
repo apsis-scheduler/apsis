@@ -482,9 +482,18 @@ class Client:
         async with get_ws_msgs(url) as msgs:
             yield (ujson.loads(m) async for m in msgs)
 
+    def __post_rerun(self, run_id: str, data: dict) -> dict:
+        """Posts a rerun of `run_id`, not sending changes to a server that would ignore them."""
+        if "changes" in data:
+            try:
+                self.__get("/api/v1/runs", run_id, "rerun_changes")
+            except requests.exceptions.JSONDecodeError:
+                # a server without the route answers with the web page
+                raise APIError(404, "this server can't rerun with changes", {}) from None
+        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+
     def rerun(self, run_id: str, *, changes: dict[str, str] | None = None) -> dict:
-        data = nkey("changes", changes)
-        (run,) = self.__post("/api/v1/runs", run_id, "rerun", data=data)["runs"].values()
+        (run,) = self.__post_rerun(run_id, nkey("changes", changes))["runs"].values()
         return run
 
     def rerun_batch(
@@ -507,7 +516,7 @@ class Client:
         """
         data = {"downstream": choice, "rerun_root": rerun_root}
         data |= nkey("include", include) | nkey("changes", changes)
-        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+        return self.__post_rerun(run_id, data)
 
     def get_rerun_batch(self, batch_id: str) -> dict:
         """

@@ -1,4 +1,5 @@
 import Vue from 'vue'
+import RerunPanel from '@/components/RerunPanel'
 import router from '@/router'
 import store from '@/store.js'
 
@@ -477,6 +478,10 @@ describe('rerun panel', () => {
     expect(text(find('.footer .error-message'))).toBe('bad gateway')
 
     await click(submit())
+    await respond('/r1/rerun', failed(''))
+    expect(text(find('.footer .error-message'))).toBe('the server replied with status 400')
+
+    await click(submit())
     take('/r1/rerun').reject(new Error('offline'))
     await flush()
     expect(text(find('.footer .error-message'))).toBe('Error: offline')
@@ -547,6 +552,29 @@ describe('rerun panel', () => {
     await flush()
     await respond('/r1/rerun', ok({show_run_id: 'r3'}))
     expect(router.currentRoute.path).toBe('/runs/r2')
+  })
+
+  test('a refusal that arrives after the run page changed shows as a page error', async () => {
+    await open()
+    await click(submit())
+    const sent = take('/r1/rerun')
+    await router.push('/runs/r2')
+    await flush()
+    sent.resolve(failed('{"error": "no runs to create"}'))
+    await flush()
+    expect(store.state.errors.errors.map(e => e.message)).toEqual(['rerun r1: no runs to create'])
+  })
+
+  test('a panel opened to rerun failed sends nothing while the tree is read', async () => {
+    vm.$destroy()
+    const props = {run: store.state.runs.get('r1'), rerunFailed: true}
+    vm = new Vue({router, render: h => h(RerunPanel, {props})}).$mount()
+    await flush()
+    expect(submit().disabled).toBe(true)
+
+    // a tree that can't be read leaves the plain rerun
+    await respond('/downstream', failed('boom'))
+    expect(submit().disabled).toBe(false)
   })
 
   test('escape in the filter box clears it and keeps the panel open', async () => {

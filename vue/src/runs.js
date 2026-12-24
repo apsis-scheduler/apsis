@@ -252,7 +252,7 @@ export const OPERATIONS = {
 // how the batch page says what each rerun batch choice reran
 export const CHOICE_NAMES = {
   'not-succeeded': 'reran failed dependents',
-  'always': 'reran dependents marked always',
+  'always': 'reran failed dependents and ones marked always',
   'everything': 'reran all dependents',
 }
 

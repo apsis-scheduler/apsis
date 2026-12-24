@@ -44,6 +44,9 @@ const header = () => text(find('.subhead')).replace(text(find('.subhead .tooltip
 const ok = body => ({ok: true, status: 200, json: async () => body})
 const failed = status => ({ok: false, status, text: async () => 'boom'})
 
+const ROOT = {job_id: 'prices/fetch', args: {date: '2026-12-05'}}
+const START_URL = 'http://localhost/api/v1/runs/r100'
+
 function run(run_id, job_id, state, pinned = []) {
   return {run_id, job_id, args: {date: '2026-12-05'}, state, times: {}, pinned}
 }
@@ -54,6 +57,7 @@ function batch(runs, fields) {
     user: 'someone',
     time: '2026-12-22T18:12:00+00:00',
     run_id: 'r100',
+    ...ROOT,
     choice: 'not-succeeded',
     runs,
     counts: countBy(runs, 'state'),
@@ -63,9 +67,6 @@ function batch(runs, fields) {
 
 const WAITING = [run('r101', 'prices/load', 'running'), run('r102', 'options/build', 'waiting', ['r101'])]
 const FINISHED = [run('r101', 'prices/load', 'success'), run('r102', 'options/build', 'skipped', ['r101'])]
-
-const ROOT = {job_id: 'prices/fetch', args: {date: '2026-12-05'}}
-const START_URL = 'http://localhost/api/v1/runs/r100'
 
 // the reply to the read of the run the batch was started from
 function startRun(state) {
@@ -153,9 +154,9 @@ describe('rerun batch page', () => {
     expect(find('li a').getAttribute('href')).toBe('/runs/r101')
   })
 
-  test('says it reran dependents marked always and leaves out an unknown user', async () => {
+  test('says it reran failed dependents and ones marked always and leaves out an unknown user', async () => {
     await respond(batch(FINISHED, {choice: 'always', user: null}))
-    expect(header()).toBe('reran dependents marked always of r100, started 2026-12-22 18:12:00')
+    expect(header()).toBe('reran failed dependents and ones marked always of r100, started 2026-12-22 18:12:00')
   })
 
   test('reads again every few seconds until every run has finished', async () => {
@@ -327,8 +328,7 @@ describe('rerun batch page', () => {
         run('r103', 'prices/load', 'failure'),
       ]))
       await click('.rerun-failed', 'Rerun failed')
-      expect(urls()).toEqual([START_URL])
-      await respond(startRun('success'))
+      // the start run isn't read, which may be archived
       expect(urls()).toEqual(['http://localhost/api/v1/runs/r102/downstream'])
       await respond(downstream('success'))
 
@@ -342,6 +342,13 @@ describe('rerun batch page', () => {
       await advance(10000)
       expect(urls()).toEqual([])
     })
+
+  test('a batch without the job reads the start run to find its own run', async () => {
+    await respond(batch([run('r101', ROOT.job_id, 'failure')], {job_id: undefined, args: undefined}))
+    await click('.rerun-failed', 'Rerun failed')
+    await respond(startRun('success'))
+    expect(urls()).toEqual(['http://localhost/api/v1/runs/r101/downstream'])
+  })
 
   for (const [how, state, checked, disabled] of [
     ['unticked if that run succeeded', 'success', false, false],

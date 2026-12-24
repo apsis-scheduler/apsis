@@ -2,15 +2,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import requests
 import rich.console
 import rich.prompt
+import rich.text
 
 import apsis.cli
 import apsis.cmdline
 import apsis.service.client
 from apsis.downstream import Node, Tree
 from apsis.runs import Instance, Run
-from apsis.service.client import Client
+from apsis.service.client import APIError, Client
 from apsis.states import State
 
 
@@ -66,6 +68,7 @@ def test_rerun_downstream_refused(
 ) -> None:
     # nothing listens here so a missing refusal can't reach a server
     monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False))
     monkeypatch.setattr("sys.argv", ["apsis", "rerun", *argv])
     with pytest.raises(SystemExit) as exc:
         apsis.cli.main()
@@ -122,7 +125,8 @@ def test_rerun_downstream_sends_shown_instances(
     apsis.cli.main()
 
     assert sent == [[{"job_id": j, "args": {"date": "2026-01-02"}} for j in included]]
-    assert summary in " ".join(capsys.readouterr().out.split())
+    out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
+    assert summary in " ".join(out.split())
 
 
 def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
@@ -161,6 +165,31 @@ def test_rerun_change(
     assert body["changes"] == {change: value}
 
 
+@pytest.mark.parametrize("flags", [[], ["--downstream", "always", "--yes"]])
+def test_rerun_change_refused_by_old_server(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    sent = _fake_api(monkeypatch)
+    request = apsis.service.client.requests.request
+
+    def web_page() -> None:
+        raise requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+
+    def request_old(method: str, url: str, **kw: Any) -> Any:
+        if url.endswith("/rerun_changes"):
+            return SimpleNamespace(status_code=200, json=web_page)
+        return request(method, url, **kw)
+
+    monkeypatch.setattr(apsis.service.client.requests, "request", request_old)
+    monkeypatch.setattr("sys.argv", ["apsis", "rerun", "r1", "--env", "new", *flags])
+    with pytest.raises(SystemExit) as exc:
+        apsis.cli.main()
+    assert exc.value.code == 1
+    out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
+    assert "this server can't rerun with changes" in " ".join(out.split())
+    assert sent == []
+
+
 @pytest.mark.parametrize(
     "options, described",
     [
@@ -183,12 +212,30 @@ def test_rerun_change_confirm(
     assert sent == []
 
 
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])
+def test_rerun_confirm_interrupted(
+    monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    sent = _fake_api(monkeypatch)
+
+    def ask(*_: object, **__: object) -> bool:
+        raise interrupt
+
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(rich.prompt.Confirm, "ask", ask)
+    monkeypatch.setattr("sys.argv", ["apsis", "rerun", "r1", "--downstream", "always"])
+    with pytest.raises(SystemExit) as exc:
+        apsis.cli.main()
+    assert exc.value.code == 1
+    assert sent == []
+
+
 # a command with words that look like rich markup
 BRACKETS = "x '[/tmp/a]' 'a[b-z]*'"
 
 
 def _console() -> rich.console.Console:
-    return rich.console.Console(theme=apsis.cmdline.THEME, width=200)
+    return rich.console.Console(theme=apsis.cmdline.THEME, width=200, force_terminal=False)
 
 
 def test_print_run_log_brackets() -> None:
@@ -200,6 +247,26 @@ def test_print_run_log_brackets() -> None:
         apsis.cmdline.print_run_log(log, con)
 
     assert message in capture.get()
+
+
+def test_print_api_error_brackets() -> None:
+    message = f"command of r1 doesn't start with {BRACKETS}"
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_api_error(APIError(400, message, {}), con)
+
+    assert message in capture.get()
+
+
+def test_print_instance_brackets() -> None:
+    inst = {"job_id": "job", "args": {"path": BRACKETS}}
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_rerun_batch({"id": "b2", "run_ids": ["r2"], "changed": [inst]}, con)
+
+    assert f"job(path={BRACKETS})" in capture.get()
 
 
 @pytest.mark.parametrize(

@@ -854,6 +854,17 @@ class RunDB:
         ).fetchone()
         return (None, None, None, 0) if row is None else row
 
+    def count_states(self, run_ids: Iterable[str]) -> dict[str, int]:
+        """Returns the number of the runs of `run_ids` in each state, skipping missing runs."""
+        # sql instead of sqlalchemy for performance
+        rows = self.__read(
+            "SELECT state, count(*) FROM runs"
+            " WHERE rowid IN (SELECT CAST(substr(value, 2) AS INTEGER) FROM json_each(?))"
+            " GROUP BY state",
+            (json.dumps(list(run_ids)),),
+        )
+        return dict(rows)
+
     def count_runs(
         self,
         *,
@@ -886,6 +897,13 @@ class RunDB:
 # rerun batch of a run summary, written the same as idx_run_summary_batch
 SUMMARY_BATCH_SQL = "json_extract(payload, '$.run_summary.rerun_batch')"
 
+# only the first run of a batch has a time, and its number is the batch's
+SUMMARY_BATCH_START_SQL = "json_extract(payload, '$.run_summary.rerun_batch.time') IS NOT NULL"
+SUMMARY_BATCH_NUMBER_SQL = "CAST(substr(run_id, 2) AS INTEGER)"
+
+# indexes that rerun batch queries name
+BATCH_INDEXES = {"idx_run_summary_batch", "idx_run_summary_batch_start"}
+
 
 class RunSummaryDB:
     TABLE = sa.Table(
@@ -904,17 +922,21 @@ class RunSummaryDB:
             "timestamp",
             sqlite_where=sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"),
         ),
+        # just the first run of each batch, so a page of batches reads only its own
+        sa.Index(
+            "idx_run_summary_batch_start",
+            sa.text(SUMMARY_BATCH_NUMBER_SQL),
+            sqlite_where=sa.text(SUMMARY_BATCH_START_SQL),
+        ),
     )
 
     def __init__(self, engine):
         self.__engine = engine
         self.__connection = engine.connect().connection
-        self.has_batch_index = bool(
-            self.__connection.connection.execute(
-                "SELECT 1 FROM sqlite_master"
-                " WHERE type = 'index' AND name = 'idx_run_summary_batch'"
-            ).fetchall()
-        )
+        rows = self.__connection.connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).fetchall()
+        self.has_batch_index = {name for (name,) in rows} >= BATCH_INDEXES
 
     def upsert(self, run: Run) -> None:
         from .service.messages import make_run_summary
@@ -991,6 +1013,24 @@ class RunSummaryDB:
             del payloads
             if count < SUMMARY_PAGE_SIZE:
                 break
+
+    def query_batch_starts(self, before: int, limit: int) -> list[str]:
+        """Returns first run summaries of the `limit` newest batches numbered below `before`."""
+        index = "INDEXED BY idx_run_summary_batch_start" if self.has_batch_index else ""
+        # archiving removes runs but keeps their summaries, so skip batches whose first run is gone
+        stmt = sa.text(f"""
+            SELECT payload
+            FROM run_summary {index}
+            WHERE {SUMMARY_BATCH_START_SQL} AND {SUMMARY_BATCH_NUMBER_SQL} < :before
+              AND EXISTS (
+                  SELECT 1 FROM runs
+                  WHERE runs.rowid = CAST(substr(run_summary.run_id, 2) AS INTEGER)
+              )
+            ORDER BY {SUMMARY_BATCH_NUMBER_SQL} DESC
+            LIMIT :limit
+        """)
+        with self.__engine.begin() as conn:
+            return [p for (p,) in conn.execute(stmt, {"before": before, "limit": limit})]
 
     def get_payloads(self, run_ids: Iterable[str]) -> dict[str, str]:
         """
@@ -1085,11 +1125,12 @@ class RunLogDB:
 
     def insert(self, run_id: str, timestamp: ora.Time, message: str):
         # sql instead of sqlalchemy for performance
-        self.__connection.connection.execute(
-            "INSERT INTO run_history (run_id, timestamp, message) VALUES (?, ?, ?)",
-            (run_id, dump_time(timestamp), str(message)),
-        )
-        self.__connection.connection.commit()
+        # the connection commits on success and rolls back on failure
+        with self.__connection.connection as con:
+            con.execute(
+                "INSERT INTO run_history (run_id, timestamp, message) VALUES (?, ?, ?)",
+                (run_id, dump_time(timestamp), str(message)),
+            )
 
     def flush(self, run_id):
         """

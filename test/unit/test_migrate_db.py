@@ -86,6 +86,7 @@ def test_main(tmp_path, migrate_db, monkeypatch):
     conn = SqliteDB.open(path).conn
     conn.execute("DROP INDEX idx_runs_schedule")
     conn.execute("DROP INDEX idx_run_summary_batch")
+    conn.execute("DROP INDEX idx_run_summary_batch_start")
     conn.commit()
 
     monkeypatch.setattr("sys.argv", ["migrate-db.py", str(path)])

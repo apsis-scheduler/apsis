@@ -136,13 +136,16 @@ must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
 ``not-succeeded``.  See :doc:`jobs` for what each value means.
 
 The downstream tree of a run lists the job instances, a job and its args, that
-depend on it.  When a dependency passes at least one of the upstream job's args
-straight through, Apsis finds the dependent job's runs by those args, whenever
-they were scheduled.  Otherwise, such as when the dependency computes every arg
-with a template, when too many runs have those args, or when the database hasn't
-been migrated, it only looks at runs in a time window.  Either way, it lists an
-instance's runs from the start of the window onward if it has any that late,
-and any older one still in flight.
+depend on it.  When every dependency of a dependent job that could match the
+upstream instance, including any with a templated job ID, passes at least one of
+the upstream job's args straight through, which means leaving that param out of
+the condition's ``args``, Apsis finds that job's runs by those args, whenever
+they were scheduled.  Setting a ``date`` param to ``{{ date }}`` in ``args``
+doesn't count.  Otherwise, such as when one of those dependencies passes no arg
+that way, when too many runs have those args, or when the database hasn't been
+migrated, it only looks at that job's runs in a time window.
+Either way, it lists an instance's runs from the start of the window onward if it
+has any that late, and any older one still in flight.
 The window is the
 schedule times from ``rerun.downstream.window_before`` before to
 ``rerun.downstream.window_after`` after that of the run asked about.  Both are
@@ -153,7 +156,7 @@ and defaults to 500.  A larger tree is cut short and says so.
 
 
 Rerun with changes
-^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~
 
 A user listed in ``rerun.changes.users`` can rerun a run on a different env, such
 as another released build of the code it runs.  This is off by default.
@@ -209,12 +212,16 @@ its command edited.  It is off unless the value is ``true``.
     This lets the listed users run any command as the job's user, on the job's
     agent.  Neither the job nor ``rerun.changes.env`` limits what the command
     may be.  List only people who may do that for every job that has a command
-    list.  A changed run that succeeds counts as a success of its job instance,
-    so runs that depend on it go ahead and its actions fire.
+    list, shell command jobs included.  A changed run that succeeds counts as a
+    success of its job instance, so runs that depend on it go ahead and its
+    actions fire.
 
 The command is edited as one string and split into words the way a shell splits
-them, but no shell runs it, so ``$HOME``, ``;``, ``|``, and ``>`` are plain text.
-Templates such as ``{{ date }}`` aren't expanded either.
+them, and Apsis adds no shell to run them, so ``$HOME``, ``;``, ``|``, and ``>``
+are plain text unless the command runs a shell itself.  A shell command job's
+command does, since it is ``/usr/bin/bash -c`` and the script, so bash still
+reads them in the script.  Templates such as ``{{ date }}`` aren't expanded in an
+edited command.
 
 The edited command replaces the job's whole command list, and nothing else about
 the run.  The change is kept and dropped as an env change is, except that it

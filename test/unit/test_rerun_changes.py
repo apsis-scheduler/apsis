@@ -56,6 +56,8 @@ def test_bad_config(tmp_path: Path, changes: dict | list, message: str) -> None:
 )
 def test_empty_config(tmp_path: Path, changes: dict | None) -> None:
     cfg = check({"rerun": {"changes": changes}}, tmp_path)
+    # nothing is offered to a listed user
+    cfg["rerun"]["changes"]["users"] = ["alice"]
     assert get_changeable(cfg, _run(["/opt/envs/old/bin/run"]), "alice", _program) == {}
 
 
@@ -151,6 +153,28 @@ def test_bad_command(tmp_path: Path, command: object, error: type, message: str)
     cfg = _command_cfg(tmp_path)
     with pytest.raises(error, match=message):
         check_changes(cfg, _run(["x"]), {"command": command}, "alice", _program)
+
+
+@pytest.mark.parametrize(
+    "command, words",
+    [
+        ("x a \\\n--b", ["x", "a", "--b"]),
+        ('x "a \\\nb"', ["x", "a b"]),
+        # an escaped backslash continues nothing
+        ("x a\\\\\nb", ["x", "a\\", "b"]),
+        # a single quote inside double quotes opens nothing
+        ("x \"'\" \\\n--b 'c'", ["x", "'", "--b", "c"]),
+        ('x "cost > \\$5" "\\`a\\`"', ["x", "cost > $5", "`a`"]),
+        # single quotes keep every backslash
+        ("x '\\$a \\`'", ["x", "\\$a \\`"]),
+    ],
+)
+def test_split_like_shell(tmp_path: Path, command: str, words: list[str]) -> None:
+    cfg = _command_cfg(tmp_path)
+
+    record = check_changes(cfg, _run(["x"]), {"command": command}, "alice", _program)
+
+    assert record["command"]["to"] == words
 
 
 def test_current_command_splits_back(tmp_path: Path) -> None:
