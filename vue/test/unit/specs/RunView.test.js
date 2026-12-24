@@ -88,6 +88,31 @@ describe('RunView.vue', () => {
     vm.$destroy()
   })
 
+  it('shows what was changed when a run was rerun', async () => {
+    const vm = mountRun()
+    const lines = async meta => {
+      vm.run = {...RUN, meta}
+      await vm.$nextTick()
+      const th = Array.from(vm.$el.querySelectorAll('th'))
+        .find(th => th.textContent.trim() === 'rerun changes')
+      return th && Array.from(th.nextElementSibling.children, el => el.textContent.replace(/\s+/g, ' ').trim())
+    }
+    const env = {from: 'stable-1', to: 'stable-2'}
+    const command = {from: ['load', '--date', '2026-12-05'], to: ['load', '--force']}
+    const commandLines = [
+      'command from', '[ "load", "--date", "2026-12-05" ]', 'to', '[ "load", "--force" ]',
+    ]
+
+    expect(await lines({})).toBe(undefined)
+    expect(await lines({rerun_changes: {user: 'someone', env}}))
+      .toEqual(['env from stable-1 to stable-2', 'by someone'])
+    expect(await lines({rerun_changes: {user: 'someone', command}}))
+      .toEqual([...commandLines, 'by someone'])
+    expect(await lines({rerun_changes: {user: 'someone', env, command}}))
+      .toEqual(['env from stable-1 to stable-2', ...commandLines, 'by someone'])
+    vm.$destroy()
+  })
+
   // mounts a run page with `messages` in its run log and returns the cell of each
   async function logCells(...messages) {
     const vm = mountRun()

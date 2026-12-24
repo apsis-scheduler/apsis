@@ -39,6 +39,10 @@ export function getRerunUrl(run_id) {
   return getUrl('runs', run_id, 'rerun')
 }
 
+export function getRerunChangesUrl(run_id) {
+  return getUrl('runs', run_id, 'rerun_changes')
+}
+
 export function getDownstreamUrl(run_id) {
   return getUrl('runs', run_id, 'downstream')
 }
