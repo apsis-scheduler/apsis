@@ -87,6 +87,25 @@ describe('RunsList.vue', () => {
     }
   })
 
+  it('links a run in a rerun batch to the batch page and adds nothing to other runs', () => {
+    const link = {
+      props: ['to'],
+      render(h) { return h('a', {attrs: {'data-to': JSON.stringify(this.to)}}, this.$slots.default) },
+    }
+    const run = (run_id, hour) => [run_id, {
+      run_id, job_id: 'test/job', args: {}, state: 'success', times: {}, time_key: hour, group_key: run_id,
+    }]
+    const [id, inBatch] = run('r2', '12')
+    store.state.runs = new Map([run('r1', '11'), [id, {...inBatch, rerun_batch: {id: 'b2'}}]])
+    const vm = new (Vue.extend(RunsList))({components: {'router-link': link}}).$mount()
+
+    const [batched, other] = vm.$el.querySelectorAll('td.col-run')
+    const anchor = batched.querySelector('.rerun-batch a')
+    expect(anchor.textContent).toBe('b2')
+    expect(JSON.parse(anchor.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b2'}})
+    expect(other.children.length).toBe(1)
+  })
+
   it('resizes a column by dragging its header edge and resets it on double click', async () => {
     const vm = mountRunsList({})
     const col = () => vm.$el.querySelector('col').style.width

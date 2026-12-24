@@ -10,14 +10,33 @@ div
 
     div.buttons.row-centered
       State.state(ref="state" :state="run.state" name)
-      OperationButton(
-        v-for="operation in OPERATIONS[run.state]"
-        v-if="operation !== 'stop' || (run.times && run.times.stop !== undefined && run.times.stop !== null)"
-        :key="operation"
-        :run_id="run_id"
-        :operation="operation"
-        :button="true"
-      )
+      template(v-for="operation in OPERATIONS[run.state]")
+        button.rerun(
+          v-if="operation === 'rerun'"
+          :key="operation"
+          aria-haspopup="dialog"
+          @click="rerunOpen = true"
+        ) {{ operation }}
+        OperationButton(
+          v-else-if="operation !== 'stop' || (run.times && run.times.stop !== undefined && run.times.stop !== null)"
+          :key="operation"
+          :run_id="run_id"
+          :operation="operation"
+          :button="true"
+        )
+
+    div.notice.row-centered(v-if="rerunBatch" role="status")
+      span
+        | Started rerun batch&nbsp;
+        router-link.run-link(
+          :to="{ name: 'rerun-batch', params: { batch_id: rerunBatch.id } }"
+        ) {{ rerunBatch.id }}
+        | &nbsp;with {{ rerunBatch.run_ids.length }} {{ rerunBatch.run_ids.length === 1 ? 'run' : 'runs' }}.
+        span(v-if="rerunBatch.changed.length === 1") &nbsp;1 instance was left alone since it changed.
+        span(v-if="rerunBatch.changed.length > 1")
+          | &nbsp;{{ rerunBatch.changed.length }} instances were left alone since they changed.
+      button.icon-button(aria-label="Dismiss" @click="rerunBatch = null")
+        CloseIcon
 
     Frame(
       title="Run History"
@@ -56,6 +75,12 @@ div
               th next run
               td: Run(:run-id="retry.next")
 
+            tr(v-if="run.rerun_batch")
+              th rerun batch
+              td: router-link.run-link(
+                :to="{ name: 'rerun-batch', params: { batch_id: run.rerun_batch.id } }"
+              ) {{ run.rerun_batch.id }}
+
             tr(v-if="run.program")
               th program
               td.no-padding: Program(:program="run.program")
@@ -81,7 +106,7 @@ div
           tbody
             tr(v-for="rec of runLog" :key="rec.timestamp + rec.message")
               th: Timestamp(:time="rec.timestamp")
-              td {{ rec.message }}
+              td: BatchMessage(:message="rec.message")
 
     Frame(title="Dependencies")
       RunDependencies(:run="run")
@@ -119,13 +144,22 @@ div
     | This run does not currently exist.
     | This may be a run that was previously scheduled but never run.
 
+  RerunPanel(
+    v-if="rerunOpen && run"
+    :run="run"
+    @sent="rerunBatch = $event"
+    @close="rerunOpen = false"
+  )
+
 </template>
 
 <script>
 import { join } from 'lodash'
 
 import * as api from '@/api'
+import BatchMessage from '@/components/BatchMessage'
 import Frame from '@/components/Frame'
+import CloseIcon from '@/components/icons/CloseIcon'
 import DoubleChevronIcon from '@/components/icons/DoubleChevronIcon'
 import Job from '@/components/Job'
 import JobLabel from '@/components/JobLabel'
@@ -133,6 +167,7 @@ import JobWithArgs from '@/components/JobWithArgs'
 import OperationButton from '@/components/OperationButton'
 import { setFavicon, setTitle } from '@/page'
 import Program from '@/components/Program'
+import RerunPanel from '@/components/RerunPanel'
 import Run from '@/components/Run'
 import { applyRunSummary, isComplete, OPERATIONS, retryAttempt } from '@/runs'
 import RunArgs from '@/components/RunArgs'
@@ -148,12 +183,15 @@ import { Socket, parseHttp } from '@/websocket.js'
 export default {
   props: ['run_id'],
   components: {
+    BatchMessage,
+    CloseIcon,
     OperationButton,
     Frame,
     Job,
     JobLabel,
     JobWithArgs,
     Program,
+    RerunPanel,
     Run,
     RunArgs,
     RunDependencies,
@@ -178,6 +216,9 @@ export default {
       outputDataRequested: false,
       // Run metadata.
       meta: null,
+      rerunOpen: false,
+      // the rerun batch last started from this page
+      rerunBatch: null,
       store,
       runUpdateSocket: null,
       outputDataUpdateSocket: null,
@@ -365,6 +406,11 @@ export default {
       this.initRun()
     },
 
+    run_id() {
+      this.rerunOpen = false
+      this.rerunBatch = null
+    },
+
     title: {
       immediate: true,
       handler(title) {
@@ -416,6 +462,18 @@ export default {
 }
 
 .buttons {
+  margin-bottom: 1.5rem;
+}
+
+// looks like the other operation buttons
+.rerun {
+  margin: 0 3px;
+  font-size: 85%;
+  text-transform: uppercase;
+}
+
+.notice {
+  gap: 2ch;
   margin-bottom: 1.5rem;
 }
 

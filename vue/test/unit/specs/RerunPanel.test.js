@@ -1,0 +1,591 @@
+import Vue from 'vue'
+import router from '@/router'
+import store from '@/store.js'
+
+jest.mock('@/websocket.js', () => ({
+  Socket: class { open() {} close() {} },
+}))
+
+const API = 'http://localhost/api/v1/runs/'
+const DATE = {date: '2026-12-05'}
+
+let fetches, vm
+
+async function flush() {
+  for (let i = 0; i < 20; i++)
+    await null
+}
+
+const text = el => el.textContent.replace(/\s+/g, ' ').trim()
+const find = selector => vm.$el.querySelector(selector)
+const all = selector => Array.from(vm.$el.querySelectorAll(selector))
+// text of each child of an element, spaced as the layout shows them
+const parts = el => Array.from(el.children, text).filter(t => t).join(' ')
+const panel = () => find('.rerun-panel')
+const submit = () => find('.submit')
+const footer = () => [text(find('.summary')), text(submit())]
+
+const ok = body => ({ok: true, status: 200, json: async () => body})
+const failed = body => ({ok: false, status: 400, text: async () => body})
+
+// the pending fetch of a url ending in `end`
+function take(end) {
+  const index = fetches.findIndex(f => f.url.endsWith(end))
+  return index === -1 ? undefined : fetches.splice(index, 1)[0]
+}
+
+async function respond(end, response) {
+  take(end).resolve(response)
+  await flush()
+}
+
+async function click(el) {
+  el.click()
+  await flush()
+}
+
+const button = label => all('button').find(b => text(b) === label)
+const rootBox = () => find('input.root')
+const downstreamBox = () => find('.downstream input')
+const radio = value => find(`input[type="radio"][value="${value}"]`)
+const box = label => find(`input[aria-label="${label}"]`)
+
+async function press(key) {
+  document.body.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}))
+  await flush()
+}
+
+// depth, box and text of each tree row, where `!` marks a box that can't be clicked
+function rows() {
+  return all('li').map(li => {
+    const input = li.querySelector('input')
+    const mark = input.indeterminate ? '~' : input.checked ? 'x' : ' '
+    return [
+      parseInt(li.style.paddingLeft) / 24,
+      '[' + mark + ']' + (input.disabled ? '!' : ''),
+      parts(li.querySelector('.instance > div')),
+    ].join(' ')
+  })
+}
+
+const IN = {included: true, reason: null, parent: null}
+const out = (reason, parent = null) => ({included: false, reason, parent})
+const id = (job_id, args = DATE) => ({job_id, args})
+
+function instance(job_id, state, parents, choice = IN, everything = choice, args = DATE) {
+  const choices = {'not-succeeded': choice, always: choice, everything}
+  return {job_id, args, state, parents, choices, rerun: 'not-succeeded', run_id: 'r9'}
+}
+
+const ROOT = id('prices/load')
+const INSTANCES = [
+  instance('options/inputs', 'error', [ROOT]),
+  instance('symbols/check', 'error', [ROOT]),
+  instance('symbols/sweep', 'failure', [ROOT], out('never')),
+  instance('nightly/returns', 'success', [ROOT], out('succeeded'), IN),
+  instance('deploy/model', 'running', [ROOT], out('in-flight')),
+  instance('loop/feed', 'error', [ROOT], out('cycle')),
+  instance('report/funding', 'error', [id('symbols/check'), id('options/inputs')]),
+  instance('options/raw', 'error', [id('options/inputs')], IN, IN, {strategy: 'x'}),
+  instance('options/raw', 'error', [id('options/inputs')], IN, IN, {strategy: 'y'}),
+  instance('books/transfers', 'skipped', [id('symbols/sweep')],
+    out('needs-parent', id('symbols/sweep'))),
+]
+
+function tree(fields) {
+  return ok({
+    root: {...ROOT, state: 'failure', rerun: 'not-succeeded'},
+    instances: INSTANCES,
+    truncated: false,
+    counts: {'not-succeeded': 5, always: 5, everything: 6},
+    ...fields,
+  })
+}
+
+const EMPTY = {instances: [], counts: {'not-succeeded': 0, always: 0, everything: 0}}
+// the run's instance has succeeded, so rerun this run can be unticked
+const SUCCEEDED = {root: {...ROOT, state: 'success', rerun: 'not-succeeded'}}
+
+const batch = (count, changed = []) => ok({
+  show_run_id: 'r2',
+  rerun_batch: {id: 'b2', run_ids: Array.from({length: count}, (_, i) => 'r' + (i + 2)), changed},
+})
+
+async function open(response) {
+  // a click in jsdom doesn't move focus
+  find('button.rerun').focus()
+  await click(find('button.rerun'))
+  if (response)
+    await respond('/downstream', response)
+}
+
+async function openDownstream(fields) {
+  await open(tree(fields))
+  await click(downstreamBox())
+}
+
+beforeEach(async () => {
+  await router.push('/none').catch(() => {})
+  await flush()
+  document.head.innerHTML = '<link rel="icon" href="/static/favicon.svg">'
+  store.state.errors.errors = []
+  store.state.runs = new Map(['r1', 'r2'].map(run_id => [
+    run_id, {run_id, job_id: 'prices/load', args: DATE, state: 'failure', times: {}},
+  ]))
+  fetches = []
+  global.fetch = jest.fn((url, options) => new Promise((resolve, reject) => {
+    fetches.push({url: url.toString(), options, resolve, reject})
+  }))
+  const el = document.createElement('div')
+  document.body.appendChild(el)
+  vm = new Vue({router, render: h => h('router-view')}).$mount(el)
+  await router.push('/runs/r1')
+  await flush()
+})
+
+afterEach(async () => {
+  await router.push('/none').catch(() => {})
+  await flush()
+  vm.$destroy()
+  document.body.innerHTML = ''
+})
+
+describe('rerun panel', () => {
+  test('with nothing downstream it is a short confirm, also while the tree is read', async () => {
+    expect(panel()).toBe(null)
+    await open()
+    expect(document.activeElement).toBe(panel())
+    expect(panel().getAttribute('role')).toBe('dialog')
+    expect(text(find('h2#rerun-panel-title'))).toBe('Rerun r1')
+    expect(parts(find('.rerun-panel .run'))).toBe('prices/load(date=2026-12-05) failure')
+    expect(rootBox().checked).toBe(true)
+    expect(text(find('.status'))).toBe('Reading dependents...')
+    expect(footer()).toEqual(['this run', 'Rerun 1'])
+    expect(submit().disabled).toBe(false)
+
+    expect(fetches.map(f => f.url)).toContain(API + 'r1/downstream')
+    await respond('/downstream', tree({...EMPTY, ...SUCCEEDED}))
+    expect(find('.status')).toBe(null)
+    expect(find('.downstream')).toBe(null)
+    expect(find('.warning')).toBe(null)
+    expect(footer()).toEqual(['this run', 'Rerun 1'])
+
+    await click(rootBox())
+    expect(footer()).toEqual(['nothing to rerun', 'Rerun 0'])
+    expect(submit().disabled).toBe(true)
+  })
+
+  test('a plain rerun sends no body and shows the new run', async () => {
+    await open(tree())
+    // ticked but not sent, since rerun dependents is unticked again
+    await click(downstreamBox())
+    await click(downstreamBox())
+    await click(submit())
+    expect(submit().disabled).toBe(true)
+    const sent = take('/r1/rerun')
+    expect(sent.url).toBe(API + 'r1/rerun')
+    expect(sent.options).toEqual({method: 'POST'})
+
+    sent.resolve(ok({show_run_id: 'r2'}))
+    await flush()
+    expect(panel()).toBe(null)
+    expect(router.currentRoute.path).toBe('/runs/r2')
+    expect(find('.notice')).toBe(null)
+  })
+
+  test('rerun dependents shows two choices, their counts and the tree', async () => {
+    await open(tree())
+    expect(downstreamBox().checked).toBe(false)
+    expect(text(find('.downstream'))).toBe('Rerun dependents')
+    expect(find('fieldset')).toBe(null)
+    expect(all('li')).toEqual([])
+
+    await click(downstreamBox())
+    expect(all('fieldset label').map(text)).toEqual(['Failed', 'Everything'])
+    expect(all('.choice > :last-child').map(text)).toEqual(['5 runs', '6 runs'])
+    expect(radio('not-succeeded').checked).toBe(true)
+    expect(rows()).toEqual([
+      '0 [x] options/inputs(date=2026-12-05)',
+      '1 [x] options/raw x2',
+      '0 [x] symbols/check(date=2026-12-05)',
+      '1 [x] report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05)',
+      '0 [ ]! symbols/sweep(date=2026-12-05) rerun: never',
+      '1 [ ]! books/transfers(date=2026-12-05) needs symbols/sweep(date=2026-12-05), which isn\'t being rerun',
+      '0 [ ]! nightly/returns(date=2026-12-05) succeeded',
+      '0 [ ]! deploy/model(date=2026-12-05) in flight',
+      '0 [ ]! loop/feed(date=2026-12-05) in a dependency cycle',
+    ])
+    expect(all('li .state .name').map(text)).toEqual(
+      ['error', 'error', 'error', 'error', 'failure', 'skipped', 'success', 'running', 'error'])
+    expect(find('.truncated')).toBe(null)
+    expect(footer()).toEqual(['this run + 5 dependents', 'Rerun 6'])
+  })
+
+  test('each choice has an explanation that takes focus and sits outside its label', async () => {
+    await openDownstream()
+    const marks = all('.choice [tabindex="0"]')
+    const explanations = [
+      'Reruns the dependents that failed, errored or were skipped.',
+      'Reruns every dependent, including ones that succeeded. Jobs set to rerun: never are left out.',
+    ]
+    expect(marks.map(el => [
+      el.getAttribute('role'), el.getAttribute('aria-label'), text(el.querySelector('.tooltiptext')),
+    ])).toEqual(explanations.map(explanation => ['img', explanation, explanation]))
+
+    // in a browser a click inside a label picks its radio, which jsdom doesn't do
+    expect(all('label [tabindex]')).toEqual([])
+  })
+
+  test('everything says how many ticked runs succeeded of jobs not marked rerun: always', async () => {
+    const succeeded = (job_id, rerun) =>
+      ({...instance(job_id, 'success', [ROOT], out('succeeded'), IN), rerun})
+    await openDownstream({instances: [
+      instance('options/inputs', 'error', [ROOT]),
+      succeeded('nightly/returns', 'not-succeeded'),
+      succeeded('nightly/volume', 'not-succeeded'),
+      succeeded('nightly/marks', 'always'),
+    ]})
+    const line = () => find('.succeeded') && text(find('.succeeded'))
+    expect(line()).toBe(null)
+
+    await click(radio('everything'))
+    expect(line()).toBe('2 succeeded runs are of jobs not marked rerun: always.')
+    await click(box('Rerun nightly/returns(date=2026-12-05)'))
+    expect(line()).toBe('1 succeeded run is of a job not marked rerun: always.')
+    await click(box('Rerun nightly/volume(date=2026-12-05)'))
+    expect(line()).toBe(null)
+  })
+
+  test('each row of one instance links to its deciding run and a group row does not', async () => {
+    const raw = (strategy, run_id) =>
+      ({...instance('options/raw', 'error', [ROOT], IN, IN, {strategy}), run_id})
+    await openDownstream({instances: [
+      // the deciding run need not be the newest
+      {...instance('options/inputs', 'error', [ROOT]), run_ids: ['r11', 'r19'], run_id: 'r11'},
+      raw('x', 'r12'),
+      raw('y', 'r13'),
+    ]})
+    const links = () => all('li').map(li => Array.from(
+      li.querySelectorAll('.tree-row > .run-link'), a => [text(a), a.getAttribute('href')]))
+    expect(links()).toEqual([[['r11', '/runs/r11']], []])
+
+    await click(find('button[aria-label="Expand options/raw"]'))
+    expect(links().slice(2)).toEqual([[['r12', '/runs/r12']], [['r13', '/runs/r13']]])
+  })
+
+  for (const [how, answer] of [
+    ['is being read', null],
+    ['can not be read', failed('boom')],
+    ['says the run has no success', tree()],
+  ])
+    test(`rerun this run is ticked and locked while the tree ${how}`, async () => {
+      await open(answer)
+      expect([rootBox().checked, rootBox().disabled]).toEqual([true, true])
+    })
+
+  test('unticking a row unticks what depends on it through any parent, until ticked again', async () => {
+    await openDownstream()
+    await click(box('Rerun options/inputs(date=2026-12-05)'))
+    const needs = 'needs options/inputs(date=2026-12-05), which isn\'t being rerun'
+    expect(rows().slice(0, 4)).toEqual([
+      '0 [ ] options/inputs(date=2026-12-05)',
+      '1 [ ]! options/raw x2 ' + needs,
+      '0 [x] symbols/check(date=2026-12-05)',
+      '1 [ ]! report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05) ' + needs,
+    ])
+    expect(footer()).toEqual(['this run + 1 dependent', 'Rerun 2'])
+
+    await click(box('Rerun options/inputs(date=2026-12-05)'))
+    expect(rows()[3]).toBe(
+      '1 [x] report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05)')
+    expect(footer()).toEqual(['this run + 5 dependents', 'Rerun 6'])
+  })
+
+  test('a group opens into its instances and ticks, unticks and partly ticks them', async () => {
+    await openDownstream()
+    const group = () => box('Rerun 2 instances of options/raw')
+    expect(rows().length).toBe(9)
+    await click(find('button[aria-label="Expand options/raw"]'))
+    expect(rows().slice(1, 4)).toEqual([
+      '1 [x] options/raw x2',
+      '2 [x] options/raw(strategy=x)',
+      '2 [x] options/raw(strategy=y)',
+    ])
+
+    await click(box('Rerun options/raw(strategy=x)'))
+    expect(rows()[1]).toBe('1 [~] options/raw x2')
+    expect(footer()).toEqual(['this run + 4 dependents', 'Rerun 5'])
+    await click(group())
+    expect(rows().slice(1, 4)).toEqual([
+      '1 [x] options/raw x2',
+      '2 [x] options/raw(strategy=x)',
+      '2 [x] options/raw(strategy=y)',
+    ])
+    await click(group())
+    expect(rows().slice(1, 4)).toEqual([
+      '1 [ ] options/raw x2',
+      '2 [ ] options/raw(strategy=x)',
+      '2 [ ] options/raw(strategy=y)',
+    ])
+    expect(footer()).toEqual(['this run + 3 dependents', 'Rerun 4'])
+  })
+
+  test('a group that can not be ticked shows the reason its instances share', async () => {
+    const never = strategy => instance(
+      'options/raw', 'error', [ROOT], out('never'), out('never'), {strategy})
+    const left = (strategy, reason) => instance(
+      'symbols/check', 'error', [ROOT], out(reason), out(reason), {strategy})
+    await openDownstream(
+      {instances: [never('x'), never('y'), left('x', 'never'), left('y', 'cycle')]})
+    expect(rows()).toEqual([
+      '0 [ ]! options/raw x2 rerun: never',
+      '0 [ ]! symbols/check x2',
+    ])
+  })
+
+  test('a closed row says how many rows under it will be rerun', async () => {
+    const counts = () => all('li').filter(li => li.querySelector('.to-rerun'))
+      .map(li => [text(li.querySelector('.instance a')), text(li.querySelector('.to-rerun'))])
+    await openDownstream()
+    // only the group starts closed, and it counts its own instances
+    expect(counts()).toEqual([['options/raw', '2 to rerun']])
+
+    await click(button('Collapse All'))
+    expect(counts()).toEqual([['options/inputs', '2 to rerun'], ['symbols/check', '1 to rerun']])
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    expect(counts()).toEqual([['options/inputs', '2 to rerun']])
+  })
+
+  test('switching the choice sets the ticks back to what the server says', async () => {
+    await openDownstream()
+    await click(box('Rerun options/inputs(date=2026-12-05)'))
+    await click(radio('everything'))
+    expect(rows()[0]).toBe('0 [x] options/inputs(date=2026-12-05)')
+    expect(rows()[6]).toBe('0 [x] nightly/returns(date=2026-12-05)')
+    expect(footer()).toEqual(['this run + 6 dependents', 'Rerun 7'])
+  })
+
+  test('sending includes the ticked rows and shows a notice linking to the batch', async () => {
+    await openDownstream()
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    await click(box('Rerun 2 instances of options/raw'))
+    await click(radio('everything'))
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    await click(box('Rerun 2 instances of options/raw'))
+    await click(submit())
+
+    const sent = take('/r1/rerun')
+    expect(sent.options.method).toBe('POST')
+    expect(sent.options.headers).toEqual({'Content-Type': 'application/json'})
+    expect(JSON.parse(sent.options.body)).toEqual({
+      downstream: 'everything',
+      include: [id('options/inputs'), id('nightly/returns')],
+      rerun_root: true,
+    })
+
+    sent.resolve(batch(3, [id('options/inputs'), id('nightly/returns')]))
+    await flush()
+    expect(panel()).toBe(null)
+    expect(router.currentRoute.path).toBe('/runs/r1')
+    expect(document.activeElement).toBe(find('button.rerun'))
+    expect(text(find('.notice'))).toBe(
+      'Started rerun batch b2 with 3 runs. 2 instances were left alone since they changed.')
+    expect(find('.notice a').getAttribute('href')).toBe('/batches/b2')
+
+    await click(find('.notice button[aria-label="Dismiss"]'))
+    expect(find('.notice')).toBe(null)
+  })
+
+  test('unticking rerun this run sends only what is downstream', async () => {
+    await openDownstream(SUCCEEDED)
+    await click(rootBox())
+    expect(footer()).toEqual(['5 dependents', 'Rerun 5'])
+    await click(submit())
+    const sent = take('/r1/rerun')
+    expect(JSON.parse(sent.options.body)).toEqual({
+      downstream: 'not-succeeded',
+      include: [
+        id('options/inputs'),
+        id('symbols/check'),
+        id('report/funding'),
+        id('options/raw', {strategy: 'x'}),
+        id('options/raw', {strategy: 'y'}),
+      ],
+      rerun_root: false,
+    })
+
+    sent.resolve(batch(1, [id('options/inputs')]))
+    await flush()
+    expect(text(find('.notice'))).toBe(
+      'Started rerun batch b2 with 1 run. 1 instance was left alone since it changed.')
+  })
+
+  test('the notice leaves out changes when there are none and goes with the run page', async () => {
+    await openDownstream()
+    await click(submit())
+    await respond('/r1/rerun', batch(6))
+    expect(text(find('.notice'))).toBe('Started rerun batch b2 with 6 runs.')
+
+    await open()
+    await router.push('/runs/r2')
+    await flush()
+    expect(panel()).toBe(null)
+    expect(find('.notice')).toBe(null)
+  })
+
+  test('a failed tree read still allows a plain rerun', async () => {
+    await open(failed('boom'))
+    const message = 'Couldn\'t read the dependents, so only this run can be rerun.'
+    expect(text(find('.rerun-panel .error-message'))).toBe(message)
+    expect(find('.downstream')).toBe(null)
+    await click(submit())
+    const sent = take('/r1/rerun')
+    expect(sent.options).toEqual({method: 'POST'})
+    // the panel can be closed once the reply is in
+    sent.resolve(failed('nope'))
+    await flush()
+
+    await click(button('Cancel'))
+    await open()
+    take('/downstream').reject(new Error('offline'))
+    await flush()
+    expect(text(find('.rerun-panel .error-message'))).toBe(message)
+  })
+
+  test('rerun dependents with none ticked is still sent for the server to judge', async () => {
+    await openDownstream({instances: [instance('deploy/model', 'running', [ROOT], out('in-flight'))]})
+    expect(footer()).toEqual(['this run', 'Rerun 1'])
+    await click(submit())
+    const sent = take('/r1/rerun')
+    expect(JSON.parse(sent.options.body))
+      .toEqual({downstream: 'not-succeeded', include: [], rerun_root: true})
+  })
+
+  test('a failed rerun shows the error and keeps the ticks', async () => {
+    await openDownstream()
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    const before = rows()
+    await click(submit())
+    await respond('/r1/rerun', failed('{"error": "no runs to create"}'))
+    expect(text(find('.footer .error-message'))).toBe('no runs to create')
+    expect(rows()).toEqual(before)
+    expect(submit().disabled).toBe(false)
+
+    await click(submit())
+    expect(find('.footer .error-message')).toBe(null)
+    await respond('/r1/rerun', failed('bad gateway'))
+    expect(text(find('.footer .error-message'))).toBe('bad gateway')
+
+    await click(submit())
+    take('/r1/rerun').reject(new Error('offline'))
+    await flush()
+    expect(text(find('.footer .error-message'))).toBe('Error: offline')
+    expect(router.currentRoute.path).toBe('/runs/r1')
+  })
+
+  test('a refusal that names a rerun batch links to its page', async () => {
+    await openDownstream()
+    await click(submit())
+    const message = 'prices/load(date=2026-12-05) is already being rerun in rerun batch b7'
+    await respond('/r1/rerun', failed(JSON.stringify({error: message})))
+    expect(text(find('.footer .error-message'))).toBe(message)
+    const link = find('.footer .error-message a')
+    expect([text(link), link.getAttribute('href')]).toEqual(['b7', '/batches/b7'])
+  })
+
+  test('escape and both buttons close the panel and focus goes back to rerun', async () => {
+    await open()
+    const read = take('/downstream')
+    await press('Enter')
+    expect(panel()).not.toBe(null)
+    await press('Escape')
+    expect(panel()).toBe(null)
+    expect(document.activeElement).toBe(find('button.rerun'))
+    expect(read.options.signal.aborted).toBe(true)
+    // the key listener went with the panel
+    document.activeElement.blur()
+    await press('Escape')
+    expect(document.activeElement).toBe(document.body)
+
+    await open()
+    await click(find('button[aria-label="Close"]'))
+    expect(panel()).toBe(null)
+    await open()
+    await click(button('Cancel'))
+    expect(panel()).toBe(null)
+    expect(document.activeElement).toBe(find('button.rerun'))
+
+    // leaving the page releases the read too
+    await open()
+    const left = take('/downstream')
+    await router.push('/none').catch(() => {})
+    await flush()
+    expect(left.options.signal.aborted).toBe(true)
+  })
+
+  test('the panel cannot be closed or sent again while a rerun is being sent', async () => {
+    await open()
+    // the second click lands before the button is disabled
+    submit().click()
+    submit().click()
+    await flush()
+    expect(fetches.filter(f => f.url.endsWith('/r1/rerun')).length).toBe(1)
+    expect([button('Cancel').disabled, find('.close').disabled]).toEqual([true, true])
+    expect(text(submit())).toBe('Starting...')
+    await press('Escape')
+    expect(panel()).not.toBe(null)
+
+    await respond('/r1/rerun', ok({show_run_id: 'r2'}))
+    expect(router.currentRoute.path).toBe('/runs/r2')
+    expect(panel()).toBe(null)
+  })
+
+  test('a reply that arrives after the run page changed does not move the page', async () => {
+    await open()
+    await click(submit())
+    await router.push('/runs/r2')
+    await flush()
+    await respond('/r1/rerun', ok({show_run_id: 'r3'}))
+    expect(router.currentRoute.path).toBe('/runs/r2')
+  })
+
+  test('escape in the filter box clears it and keeps the panel open', async () => {
+    await openDownstream()
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    const filter = find('.tree .controls input')
+    filter.value = 'symbols'
+    filter.dispatchEvent(new Event('input'))
+    filter.dispatchEvent(new Event('change'))
+    await flush()
+    for (const type of ['keydown', 'keyup'])
+      filter.dispatchEvent(new KeyboardEvent(type, {key: 'Escape', keyCode: 27, bubbles: true}))
+    await flush()
+    expect(filter.value).toBe('')
+    expect(box('Rerun symbols/check(date=2026-12-05)').checked).toBe(false)
+
+    box('Rerun options/inputs(date=2026-12-05)')
+      .dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))
+    await flush()
+    expect(panel()).toBe(null)
+  })
+
+  test('a truncated tree says how much is shown, and a never job warns', async () => {
+    await openDownstream({truncated: true, root: {...ROOT, rerun: 'never'}})
+    expect(text(find('.truncated'))).toBe('The tree is cut short and shows 10 instances.')
+    expect(text(find('.warning'))).toBe(
+      'This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.')
+    expect(submit().disabled).toBe(false)
+  })
+
+  test('the other operations keep their confirm', async () => {
+    all('.operation').find(el => text(el) === 'mark success')
+      .dispatchEvent(new MouseEvent('mousedown'))
+    await flush()
+    expect(panel()).toBe(null)
+    expect(text(find('.modal .message'))).toBe('Mark Success r1?')
+    await click(find('.modal button'))
+    await respond('/r1/mark/success', ok({show_run_id: 'r2'}))
+    expect(router.currentRoute.path).toBe('/runs/r2')
+    expect(panel()).toBe(null)
+  })
+})

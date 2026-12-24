@@ -210,6 +210,8 @@ div
 
             td.col-run
               Run(:run-id="run.run_id")
+              .rerun-batch(v-if="run.rerun_batch")
+                router-link(:to="{ name: 'rerun-batch', params: { batch_id: run.rerun_batch.id } }") {{ run.rerun_batch.id }}
             td.col-state
               State(:state="run.state")
             //- FIXME: Click to run with history expanded.
@@ -924,6 +926,19 @@ table.runlist {
       box-sizing: border-box;
       max-width: 100%;
       margin-left: 0;
+    }
+  }
+
+  .rerun-batch {
+    margin-top: 2px;
+    font-size: 75%;
+
+    a {
+      color: $global-light-color;
+
+      &:hover {
+        text-decoration: underline;
+      }
     }
   }
 

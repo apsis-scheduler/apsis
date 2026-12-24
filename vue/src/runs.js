@@ -249,6 +249,13 @@ export const OPERATIONS = {
   'error'       : ['rerun', 'mark success', 'mark failure', 'mark skipped'],
 }
 
+// how the batch page says what each rerun batch choice reran
+export const CHOICE_NAMES = {
+  'not-succeeded': 'reran failed dependents',
+  'always': 'reran dependents marked always',
+  'everything': 'reran all dependents',
+}
+
 export function sortStates(states) {
   return sortBy(states, s => STATES.indexOf(s))
 }

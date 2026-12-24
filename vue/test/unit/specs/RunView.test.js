@@ -6,8 +6,20 @@ jest.mock('@/websocket.js', () => ({
   Socket: class { open() {} close() {} },
 }))
 
-Vue.component('router-link', { render: h => h('a') })
+Vue.component('router-link', {
+  props: ['to'],
+  render(h) { return h('a', {attrs: {'data-to': JSON.stringify(this.to)}}, this.$slots.default) },
+})
 Vue.prototype.$route = { query: {} }
+
+const RUN = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
+
+// mounts the page of the run above, with fetches that are never answered
+function mountRun() {
+  global.fetch = jest.fn(() => new Promise(() => {}))
+  store.state.runs = new Map([['r1', RUN]])
+  return new (Vue.extend(RunView))({ propsData: { run_id: 'r1' } }).$mount()
+}
 
 describe('RunView.vue', () => {
   it('shows the run and job in the title and the run state as the favicon', async () => {
@@ -57,5 +69,53 @@ describe('RunView.vue', () => {
     respond({ok: false, status: 404})
     await new Promise(resolve => setTimeout(resolve))
     expect(favicon()).toEqual('/static/favicon.svg')
+  })
+
+  it('links to the rerun batch of a run in one', async () => {
+    const vm = mountRun()
+    const row = () => Array.from(vm.$el.querySelectorAll('th'))
+      .find(th => th.textContent.trim() === 'rerun batch')
+
+    vm.run = {...RUN, meta: {}}
+    await vm.$nextTick()
+    expect(row()).toBe(undefined)
+
+    vm.run = {...RUN, meta: {}, rerun_batch: {id: 'b1'}}
+    await vm.$nextTick()
+    const anchor = row().nextElementSibling.querySelector('a')
+    expect(anchor.textContent.trim()).toEqual('b1')
+    expect(JSON.parse(anchor.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b1'}})
+    vm.$destroy()
+  })
+
+  // mounts a run page with `messages` in its run log and returns the cell of each
+  async function logCells(...messages) {
+    const vm = mountRun()
+    vm.runLog = messages.map(message => ({timestamp: '2026-12-22T18:12:00Z', message}))
+    await vm.$nextTick()
+    return Array.from(vm.$el.querySelectorAll('.run-log td'))
+  }
+
+  it('links the batch a run log line names', async () => {
+    const messages = [
+      'in rerun batch b41, waits on r40',
+      'started rerun batch b42 by someone',
+      'cancelled rerun batch b43',
+    ]
+    const cells = await logCells(...messages)
+    expect(cells.map(td => td.textContent)).toEqual(messages)
+    const links = cells.map(td => Array.from(td.querySelectorAll('a'),
+      a => [a.textContent, JSON.parse(a.getAttribute('data-to'))]))
+    expect(links).toEqual(['b41', 'b42', 'b43'].map(
+      id => [[id, {name: 'rerun-batch', params: {batch_id: id}}]]))
+  })
+
+  it('links nothing in a run log line that only looks like it names a batch', async () => {
+    const messages = [
+      'scheduled: now <b>by</b> someone', 'see batch b41', 'prerun batch b41', 'rerun batch b41x', 'rerun batch 41',
+    ]
+    const cells = await logCells(...messages)
+    expect(cells.map(td => td.textContent)).toEqual(messages)
+    expect(cells.map(td => td.querySelector('b, a'))).toEqual([null, null, null, null, null])
   })
 })

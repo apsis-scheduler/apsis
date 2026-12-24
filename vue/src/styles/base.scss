@@ -142,6 +142,28 @@ input {
   }
 }
 
+// lets a job name and its args wrap inside a column, where div beats the
+// component styles that keep them on one line
+div.wrap-job {
+  overflow-wrap: anywhere;
+
+  a, .run-args .run-arg .arg {
+    white-space: normal;
+  }
+}
+
+// a button which is only an icon
+button.icon-button {
+  padding: 2px;
+  border-color: transparent;
+  background: none;
+}
+
+.muted {
+  font-size: 85%;
+  color: $global-light-color;
+}
+
 /* A flex row of items vertically centered.  */
 .row-centered {
   display: flex;

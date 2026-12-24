@@ -8,6 +8,9 @@ import { Socket } from '@/websocket.js'
 // scope of the jobs and agents views
 export const JOBS_SCOPE = {types: ['job', 'agent_conn']}
 
+// scope of the rerun batches view
+export const BATCHES_SCOPE = {types: ['run'], rerun_batches: true}
+
 export function jobScope(job_id) {
   return {types: ['job', 'run'], job_ids: [job_id]}
 }

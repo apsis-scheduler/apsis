@@ -14,6 +14,7 @@ nav
 
   router-link.link(to="/jobs") Jobs
   router-link.link(to="/runs") Runs
+  router-link.link(to="/batches") Batches
   router-link.link(to="/agents") Agents
 
   .right

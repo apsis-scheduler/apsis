@@ -2,7 +2,9 @@ import Vue from 'vue'
 import router from '@/router'
 import { clearRunState, processMsgs } from '@/runs.js'
 import store from '@/store.js'
-import { JOBS_SCOPE, jobScope, reloadSummaryScope, runScope, setSummaryScope } from '@/summary.js'
+import {
+  BATCHES_SCOPE, JOBS_SCOPE, jobScope, reloadSummaryScope, runScope, setSummaryScope,
+} from '@/summary.js'
 
 jest.mock('@/summary.js', () => Object.assign(
   {}, require.requireActual('@/summary.js'), {setSummaryScope: jest.fn(), reloadSummaryScope: jest.fn()},
@@ -50,11 +52,12 @@ async function go(path) {
 }
 
 describe('view summary scopes', () => {
-  test('jobs, agents, and runs pages', async () => {
+  test('jobs, agents, runs, and batches pages', async () => {
     await go('/jobs')
     await go('/agents')
     await go('/runs')
-    expect(setSummaryScope.mock.calls).toEqual([[JOBS_SCOPE], [JOBS_SCOPE], [windowScope(50)]])
+    await go('/batches')
+    expect(setSummaryScope.mock.calls).toEqual([[JOBS_SCOPE], [JOBS_SCOPE], [windowScope(50)], [BATCHES_SCOPE]])
   })
 
   test('the runs page follows its query and reloads a stale window, also when shown', async () => {
