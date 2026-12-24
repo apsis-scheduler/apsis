@@ -127,6 +127,11 @@ def migrate_2_4_0(db: SqliteDB):
     # part 1: index migration
     conn.execute("DROP INDEX IF EXISTS index_runs_job_id")
 
+    # a second run would set valid runs scheduled long ago to error
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_runs_job_args'").fetchone():
+        log.info("already has idx_runs_job_args, skipping")
+        return
+
     log.info("rewriting runs.args to canonical form")
     cursor = conn.execute("SELECT rowid, args FROM runs")
     batch = []

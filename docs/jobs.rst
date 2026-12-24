@@ -236,8 +236,9 @@ and can be rerun one at a time.  `apsis batch BATCH-ID` shows a batch, and with
 No choice reruns an instance of a `never` job or one with a run in flight.  An
 instance is also left out if a parent it needs isn't being rerun.  A succeeded
 instance needs every parent of it downstream of RUN-ID, and other instances need
-those that finished without success.  Apsis refuses the whole rerun while the
-instance of RUN-ID itself has a run in flight.
+those that finished without success.  Apsis refuses the whole rerun while RUN-ID
+or any other run of its instance is unfinished, not counting other runs that the
+scheduler has only scheduled.
 
 
 .. _binding:

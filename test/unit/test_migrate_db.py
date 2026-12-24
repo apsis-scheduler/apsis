@@ -2,9 +2,12 @@ import importlib.util
 from pathlib import Path
 from types import ModuleType
 
+import ora
 import pytest
 
+from apsis.runs import Instance, Run
 from apsis.sqlite import SqliteDB
+from apsis.states import State
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "migrate-db.py"
 
@@ -76,6 +79,24 @@ def test_migrate_2_12_0(tmp_path: Path, migrate_db: ModuleType) -> None:
     # running again leaves the index alone
     migrate_db.migrate_2_12_0(db)
     assert "idx_run_summary_batch" in indexes(path)
+
+
+def test_main_again_keeps_a_run_scheduled_long_ago(
+    tmp_path: Path, migrate_db: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "apsis.db"
+    SqliteDB.create(path)
+    run = Run(Instance("job", {}))
+    run.run_id, run.state = "r1", State.scheduled
+    run.timestamp = ora.now() - 30 * 86400
+    SqliteDB.open(path).run_db.upsert(run)
+
+    monkeypatch.setattr("sys.argv", ["migrate-db.py", str(path)])
+    migrate_db.main()
+
+    assert SqliteDB.open(path).run_db.get("r1").state == State.scheduled
+    # the script makes this index before the step that drops it
+    assert "index_runs_job_id" not in indexes(path)
 
 
 def test_main(tmp_path, migrate_db, monkeypatch):

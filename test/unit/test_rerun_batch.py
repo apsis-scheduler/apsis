@@ -62,6 +62,12 @@ async def _first_message(apsis: Apsis, job_id: str) -> None:
         await anext(sub)
 
 
+async def _loop_steps(count: int) -> None:
+    """Returns after `count` event loop steps."""
+    for _ in range(count):
+        await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["rerun", "finished", "archived", "expected finished"])
 async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> None:
@@ -133,6 +139,22 @@ async def test_newest_run_after_the_tree_read(
 
 
 @pytest.mark.asyncio
+async def test_instance_whose_newest_run_cannot_be_read(tmp_path: Path) -> None:
+    apsis, db, (a, _, c) = await _make_apsis(tmp_path)
+    # each use of db.conn rolls back what's pending
+    conn = db.conn
+    conn.execute("UPDATE runs SET program = ? WHERE run_id = ?", ('{"type": "gone"}', c.run_id))
+    conn.commit()
+
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    assert [apsis.run_store.get(r)[1].inst.job_id for r in batch.run_ids] == ["a", "b"]
+    assert batch.changed == [Instance("c", {})]
+    assert "not rerunning c(), it can't be rerun now" in run_log(apsis, batch.run_ids[0])
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "include, succeeded, rerun, left",
     [
@@ -161,10 +183,12 @@ async def test_named_instance_not_rerun(
 
 
 @pytest.mark.asyncio
-async def test_scheduled_run_of_the_scheduler_does_not_refuse(tmp_path: Path) -> None:
+async def test_scheduled_run_of_the_scheduler_refuses_only_if_asked_about(tmp_path: Path) -> None:
     apsis, _, (a, _, _) = await _make_apsis(tmp_path)
-    await apsis.schedule(ora.now() + 3600, Instance("a", {}), expected=True)
+    ahead = await apsis.schedule(ora.now() + 3600, Instance("a", {}), expected=True)
 
+    with pytest.raises(RunError, match=f"has a run in flight, {ahead.run_id}$"):
+        await apsis.rerun_batch(ahead, "not-succeeded")
     batch = await apsis.rerun_batch(a, "not-succeeded")
 
     assert len(batch.run_ids) == 3
@@ -172,14 +196,129 @@ async def test_scheduled_run_of_the_scheduler_does_not_refuse(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_run_in_flight_past_the_window_refuses(tmp_path: Path) -> None:
-    apsis, _, _ = await _make_apsis(tmp_path)
-    old = await apsis.schedule(ora.now() - 30 * 86400, Instance("a", {}))
-    await apsis.skip(old)
-    busy = await apsis.schedule(None, Instance("a", {}))
+# the first hasn't created its run of b yet
+@pytest.mark.parametrize("steps", [7, 12, 17])
+async def test_batch_downstream_of_one_being_created_refuses(tmp_path: Path, steps: int) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    first = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded"))
+    await _loop_steps(steps)
 
-    with pytest.raises(RunError, match=f"has a run in flight, {busy.run_id}$"):
-        await apsis.rerun_batch(old, "not-succeeded")
+    with pytest.raises(RunError) as refusal:
+        await apsis.rerun_batch(b, "not-succeeded")
+
+    batch = await first
+    assert str(refusal.value) == f"b() is already being rerun in rerun batch {batch.batch_id}"
+    assert len(batch.run_ids) == 3
+    assert len(_job_runs(apsis, "b")) == 2
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rerun_root", [True, False])
+@pytest.mark.parametrize("steps", [4, 10, 16])
+async def test_rerun_while_building_the_tree_refuses(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, steps: int, rerun_root: bool
+) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    task = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded", rerun_root=rerun_root))
+    await _loop_steps(steps)
+    other = await apsis.rerun(a)
+
+    with pytest.raises(RunError, match=rf"^a\(\) has a run in flight, {other.run_id}$"):
+        await task
+
+    assert [len(_job_runs(apsis, j)) for j in "abc"] == [2, 1, 1]
+    # a refusal isn't logged like a failed task
+    assert not any(r.exc_info for r in caplog.records)
+    # the refusal freed the instance
+    await apsis.skip(other)
+    assert (await apsis.rerun_batch(a, "not-succeeded", rerun_root=rerun_root)).run_ids
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "days, max_lookup_runs",
+    [
+        # the run asked about is ahead of the window the tree reads
+        (30, 10),
+        # it has too many runs to look up by args
+        (-30, 1),
+    ],
+)
+async def test_run_the_tree_misses_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, days: int, max_lookup_runs: int
+) -> None:
+    monkeypatch.setattr("apsis.downstream.MAX_LOOKUP_RUNS", max_lookup_runs)
+    apsis, _, _ = await _make_apsis(tmp_path)
+    start = await apsis.schedule(ora.now() + days * 86400, Instance("a", {}))
+    await apsis.skip(start)
+    batch = await apsis.rerun_batch(start, "not-succeeded")
+
+    with pytest.raises(RunError, match=f"in rerun batch {batch.batch_id}$"):
+        await apsis.rerun_batch(start, "not-succeeded")
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_unfinished_run_behind_a_finished_one_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    later = await apsis.rerun(a)
+    await apsis.skip(await apsis.rerun(a))
+    # a refused request builds no tree
+    monkeypatch.setattr("apsis.apsis.get_tree", None)
+
+    # the newest of the unfinished runs is named
+    with pytest.raises(RunError, match=f"has a run in flight, {later.run_id}$"):
+        await apsis.rerun_batch(a, "not-succeeded")
+    await apsis.skip(later)
+    with pytest.raises(RunError, match=f"in rerun batch {batch.batch_id}$"):
+        await apsis.rerun_batch(a, "not-succeeded")
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_dependent_in_flight_is_left_alone(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    busy = await apsis.rerun(b)
+
+    batch = await apsis.rerun_batch(a, "not-succeeded", include={Instance(j, {}) for j in "bc"})
+
+    assert [apsis.run_store.get(r)[1].inst.job_id for r in batch.run_ids] == ["a", "c"]
+    assert batch.changed == [Instance("b", {})]
+    assert _job_runs(apsis, "b") == {b.run_id, busy.run_id}
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_dependent_with_an_older_unfinished_run_is_left_alone(tmp_path: Path) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    first = await apsis.rerun_batch(b, "not-succeeded")
+    # the newest run of b is now a finished one
+    await apsis.skip(await apsis.rerun(b))
+
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    assert batch.changed == [Instance("b", {})]
+    unfinished = apsis.run_store.query(job_id="b", state=State.waiting)[1]
+    assert [r.run_id for r in unfinished] == first.run_ids[:1]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask_new", [False, True])
+async def test_run_left_new_does_not_refuse(tmp_path: Path, ask_new: bool) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    # as a hard kill part way through scheduling leaves it
+    new = Run(Instance("a", {}))
+    apsis.run_store.add(new)
+
+    batch = await apsis.rerun_batch(new if ask_new else a, "not-succeeded")
+
+    assert len(batch.run_ids) == 3
     await apsis.shut_down()
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator
 
 import ujson
 
+from .exc import SchemaError
 from .states import State, TRANSITIONS, ACTIVE_STATES, to_state
 from .lib.asyn import Publisher
 from .lib.calendar import get_calendar
@@ -339,11 +340,15 @@ class RunBrief:
         from .cond.base import Condition
         from .cond.dependency import Dependency
 
-        return [
-            Dependency(c["job_id"], c.get("args", {}))
-            for c in ujson.loads(self.conds_json or "[]")
-            if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
-        ]
+        try:
+            return [
+                Dependency(c["job_id"], c.get("args", {}))
+                for c in ujson.loads(self.conds_json or "[]")
+                if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
+            ]
+        except LookupError as exc:
+            # an unknown type or a missing key
+            raise SchemaError(f"bad condition of {self.run_id}: {exc!r}") from exc
 
 
 def validate_args(run, params):

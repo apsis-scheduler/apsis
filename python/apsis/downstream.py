@@ -63,7 +63,7 @@ class Node:
         return next((r for r in reversed(self.runs) if not r.expected), None)
 
     @property
-    def deciding_run(self) -> TreeRun:
+    def _deciding_run(self) -> TreeRun:
         """The newest run that isn't expected, or the newest run if all are."""
         return self.newest_unexpected or self.runs[-1]
 
@@ -72,15 +72,15 @@ class Node:
         """Success if any run succeeded, else the state of the deciding run."""
         if any(r.state == State.success for r in self.runs):
             return State.success
-        return self.deciding_run.state
+        return self._deciding_run.state
 
     @property
     def in_flight(self) -> bool:
         """True if the deciding run isn't finished."""
-        return not self.deciding_run.state.finished
+        return not self._deciding_run.state.finished
 
     def to_jso(self) -> dict:
-        newest = self.deciding_run
+        newest = self._deciding_run
         return {
             **_instance_to_jso(self.inst),
             "run_ids": [r.run_id for r in self.runs],

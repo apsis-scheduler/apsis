@@ -17,7 +17,7 @@ import ujson
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
-from .cond.dependency import Dependency, PinnedDependency, get_pins, pin
+from .cond.dependency import UNFINISHED_STATES, Dependency, PinnedDependency, get_pins, pin
 from .downstream import (
     MAX_TREE_BUILDS,
     Batch,
@@ -27,6 +27,7 @@ from .downstream import (
     get_left_out,
     get_tree,
 )
+from .exc import SchemaError
 from .host_group import config_host_groups
 from .jobs import Jobs, load_jobs_dir, diff_jobs_dirs
 from .lib.api import run_to_summary_jso
@@ -50,6 +51,10 @@ from .service import messages
 from .states import State
 
 log = logging.getLogger(__name__)
+
+# a run in one of these keeps its instance from being rerun with downstream runs
+# schedule never awaits while a run is new, so a new run seen here is never going to run
+BUSY_STATES = UNFINISHED_STATES - {State.new}
 
 # -------------------------------------------------------------------------------
 
@@ -792,6 +797,29 @@ class Apsis:
         self.run_log.info(new_run, by_user(msg, user))
         return new_run
 
+    def __get_busy(self, inst: Instance) -> list[Run]:
+        """Returns the unfinished runs of `inst` that keep it from being rerun."""
+        # the db has all of these, memory lacks some scheduled ones
+        _, runs = self.run_store.query(
+            job_id=inst.job_id, args=inst.args, state=BUSY_STATES, limit_lookback=False
+        )
+        # not counting runs the scheduler has only scheduled
+        return [r for r in runs if not r.expected]
+
+    def __get_refusal(self, run: Run) -> RunError | None:
+        """Returns why `run` can't be rerun with downstream runs, or none."""
+        busy = self.__get_busy(run.inst)
+        if run.state in BUSY_STATES:
+            busy.append(run)
+        if not busy:
+            return None
+        newest = max(busy, key=lambda r: run_number(r.run_id))
+        if in_batch := newest.meta.get("rerun_batch"):
+            msg = f"is already being rerun in rerun batch {in_batch['id']}"
+        else:
+            msg = f"has a run in flight, {newest.run_id}"
+        return RunError(f"{run.inst} {msg}")
+
     async def rerun_batch(
         self,
         run: Run,
@@ -817,18 +845,13 @@ class Apsis:
         """
         if run.inst in self.__batch_roots:
             raise RunError(f"{run.inst} is already being rerun")
+        # refuse before building a tree, creating the batch checks again
+        if refusal := self.__get_refusal(run):
+            raise refusal
         self.__batch_roots.add(run.inst)
         try:
             tree = await self.get_downstream_tree(run)
             root, *downstream = tree.nodes
-            if root.in_flight:
-                # the tree may not have all of the run
-                _, busy = self.run_store.get(root.deciding_run.run_id)
-                if in_batch := busy.meta.get("rerun_batch"):
-                    msg = f"is already being rerun in rerun batch {in_batch['id']}"
-                else:
-                    msg = f"has a run in flight, {busy.run_id}"
-                raise RunError(f"{root.inst} {msg}")
             excluded = set() if include is None else {n.inst for n in downstream} - include
             left_out = get_left_out(tree.nodes, choice, excluded)
             included = [n for n in downstream if n.inst not in left_out]
@@ -849,7 +872,8 @@ class Apsis:
             self.__batch_roots.discard(run.inst)
             raise
         task.add_done_callback(lambda _: self.__batch_roots.discard(run.inst))
-        await asyncio.shield(task)
+        if refusal := await asyncio.shield(task):
+            raise refusal
 
         if not batch.run_ids:
             raise RunError(f"nothing to rerun downstream of {run.run_id}")
@@ -866,24 +890,31 @@ class Apsis:
         judged: Mapping[Instance, str],
         user: str | None,
         changes: dict | None,
-    ) -> None:
-        """Creates the runs of `batch` for the nodes in `order`, adding to it as it goes."""
+    ) -> RunError | None:
+        """Creates the runs of `batch` for the nodes in `order`, or returns why it won't."""
+        # a refusal is returned since the task group logs what a task raises
+        if (not order or order[0] is not root) and (refusal := self.__get_refusal(run)):
+            return refusal
         created = {}
         try:
             for node in order:
                 # don't stall the scheduler on a large batch
                 await asyncio.sleep(0)
                 if node is root:
+                    # don't await between this check and creating the run
+                    if refusal := self.__get_refusal(run):
+                        return refusal
                     prior = run
                 else:
-                    prior = self.run_store.get_newest_unexpected(node.inst)
-                    # leave alone an instance whose newest run isn't the one in the tree,
-                    # not counting expected runs
-                    if (
-                        prior is None
-                        or not prior.state.finished
-                        or prior.run_id != judged[node.inst]
-                    ):
+                    try:
+                        prior = self.run_store.get_newest_unexpected(node.inst)
+                        busy = self.__get_busy(node.inst)
+                    except (LookupError, SchemaError):
+                        # a stored run that can't be read
+                        prior, busy = None, []
+                    # leave alone an instance with an unfinished run or whose newest run isn't
+                    # the one in the tree, not counting expected runs
+                    if busy or prior is None or prior.run_id != judged[node.inst]:
                         batch.changed.append(node.inst)
                         continue
 

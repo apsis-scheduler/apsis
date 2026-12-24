@@ -88,15 +88,18 @@ response = {
   is in `runs` and `show_run_id`, and its number is the number in `id`.
 - `changed` lists instances that were left alone, each once.  These are the
   instances in `include` that weren't rerun, including any that aren't in the
-  downstream tree, and, with or without `include`, instances whose newest run,
-  when their turn came, wasn't the one in the tree, or that had no finished
-  newest run.  A run the scheduler has only scheduled doesn't count as the
-  newest run here.
-- With `downstream`, it is a 400 if the instance of RUN-ID has a run in flight,
-  whether `rerun_root` is true or false.  In flight is judged as for `root` in
-  the downstream tree below.  The error is `JOB(ARGS) is already being rerun in
-  rerun batch bN` if that run is in a rerun batch, else `JOB(ARGS) has a run in
-  flight, rN`.  Without `downstream` this isn't checked.
+  downstream tree, and, with or without `include`, instances that, when their
+  turn came, had an unfinished run or a newest run other than the one in the
+  tree.  A run the scheduler has only scheduled doesn't count here.
+- With `downstream`, it is a 400 if RUN-ID or any other run of its instance is
+  unfinished, however old the run or whenever it is scheduled, whether
+  `rerun_root` is true or false.  A run the scheduler has only scheduled doesn't
+  count unless it is RUN-ID, and a run left in the `new` state never counts.
+  The error is `JOB(ARGS) is already being rerun in rerun batch bN` if the
+  newest such run is in a rerun batch, else `JOB(ARGS) has a run in flight,
+  rN`.  This is checked when the request arrives and again before the batch
+  creates its first run, and a refused request creates no runs.  Without
+  `downstream` this isn't checked.
 - It is also a 400, with `JOB(ARGS) is already being rerun`, while another
   request with `downstream` for the instance of RUN-ID is still building or
   creating its batch.  The request doesn't wait for that one.
