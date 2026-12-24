@@ -42,6 +42,7 @@ from apsis.states import to_state
 from ..downstream import CHOICES
 from ..exc import SchemaError
 from ..jobs import JOB_RUNS_SUFFIX, jso_to_job
+from ..rerun_changes import check_changes, get_changeable
 from ..run_window import WindowUnavailable
 from ..runs import Instance, RunError, run_number
 
@@ -525,16 +526,27 @@ async def run_rerun(request, run_id):
         body = None
     if not isinstance(body, dict):
         return error("request body must be a JSON object", 400)
-    user, batch = request.ctx.user, None
+    user, changes, batch = request.ctx.user, None, None
     try:
+        if "changes" in body:
+            changes = check_changes(
+                state.cfg, run, body.pop("changes"), user, state.get_job_program
+            )
+            # the changes only go to the run itself
+            if body.get("rerun_root", True) is not True:
+                raise SchemaError("can't rerun with changes unless rerun_root is true")
+            if "downstream" not in body and (extra := body.keys() - {"rerun_root"}):
+                raise SchemaError(f"unexpected keys: {' '.join(sorted(extra))}")
         if "downstream" in body:
             choice, include, rerun_root = _parse_rerun_batch(body)
             batch = await state.rerun_batch(
-                run, choice, include=include, rerun_root=rerun_root, user=user
+                run, choice, include=include, rerun_root=rerun_root, user=user, changes=changes
             )
             _, new_run = state.run_store.get(batch.run_ids[0])
         else:
-            new_run = await state.rerun(run, user=user)
+            new_run = await state.rerun(run, user=user, changes=changes)
+    except PermissionError as exc:
+        return error(str(exc), 403)
     except (SchemaError, RunError) as exc:
         return error(str(exc), 400)
     jso = runs_to_jso(request.app, ora.now(), [new_run])
@@ -543,6 +555,17 @@ async def run_rerun(request, run_id):
     if batch is not None:
         jso["rerun_batch"] = batch.to_jso()
     return response_json(jso)
+
+
+@API.route("/runs/<run_id>/rerun_changes", methods={"GET"})
+async def run_rerun_changes(request: sanic.Request, run_id: str) -> sanic.HTTPResponse:
+    apsis = request.app.apsis
+    try:
+        _, run = apsis.run_store.get(run_id)
+    except LookupError:
+        return error(f"unknown run {run_id}", 404)
+    changeable = get_changeable(apsis.cfg, run, request.ctx.user, apsis.get_job_program)
+    return response_json(changeable)
 
 
 # PUT is probably right, but run actions currently are POST only.
