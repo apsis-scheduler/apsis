@@ -509,6 +509,36 @@ def test_run_log_insert_is_committed(tmp_path: Path) -> None:
         assert conn.execute("SELECT message FROM run_history").fetchall() == [("started",)]
 
 
+def test_failed_run_log_insert_ends_its_transaction(tmp_path: Path) -> None:
+    path = tmp_path / "apsis.db"
+    SqliteDB.create(path)
+    db = SqliteDB.open(path, timeout=0.1)
+    con = db.conn
+    other = sqlite3.connect(path, isolation_level=None)
+
+    # another connection holds the write lock past the timeout
+    other.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        db.run_log_db.insert("r1", ora.now(), "started")
+
+    assert not con.in_transaction
+
+
+def test_batch_starts_leave_out_archived_runs(tmp_path: Path) -> None:
+    path = tmp_path / "apsis.db"
+    SqliteDB.create(path)
+    db = SqliteDB.open(path)
+    store = RunStore(db, lookback=None)
+    kept, archived = Run(Instance("job", {})), Run(Instance("job", {}))
+    for run in (kept, archived):
+        run.meta["rerun_batch"] = {"time": str(ora.now())}
+        store.add(run)
+    db.archive(tmp_path / "archive.db", [archived.run_id])
+
+    # a page of one is still filled past the newer archived batch
+    assert summary_ids([store.batch_start_summaries(10**9, 1)]) == [kept.run_id]
+
+
 def test_upsert_durability(tmp_path):
     SqliteDB.create(path=tmp_path / "apsis.db")
     db = SqliteDB.open(tmp_path / "apsis.db")

@@ -203,10 +203,11 @@ def test_rules_for_a_cycle_through_the_root() -> None:
 
 @pytest.mark.parametrize(
     "states, expected, run_id",
-    # a failure after a success or a run left new, or before a run only scheduled
+    # a failure after a success or a run left new, or before a run only scheduled or left new
     [
         (["success", "failure"], False, "r1"),
         (["new", "failure"], False, "r1"),
+        (["failure", "new"], False, "r0"),
         (["failure", "scheduled"], True, "r0"),
     ],
 )
@@ -233,7 +234,7 @@ def test_print_downstream() -> None:
     for i, node in enumerate(nodes):
         node.runs[0].run_id = f"r{i}"
     nodes[2].runs[0].meta["state_reason"] = "timeout"
-    con = rich.console.Console(theme=THEME, width=200)
+    con = rich.console.Console(theme=THEME, width=200, force_terminal=False)
 
     with con.capture() as capture:
         print_downstream(Tree(nodes, True).to_jso(), "not-succeeded", con)
@@ -413,7 +414,7 @@ async def test_print_every_parent_of_the_root(tmp_path: Path) -> None:
     root = store.add("root")
     store.add("left")
     store.add("right")
-    con = rich.console.Console(theme=THEME)
+    con = rich.console.Console(theme=THEME, force_terminal=False)
 
     with con.capture() as capture:
         print_downstream((await store.tree(root)).to_jso(), "always", con)
@@ -535,9 +536,11 @@ async def test_tree_yields_to_the_event_loop(
     store = Store(tmp_path / "apsis.db", deps, computed=("job0",))
     # two runs of each so there are two pages
     runs = [store.add(j) for j in [f"job{i}" for i in range(n_jobs)] + leaves for _ in range(2)]
+    # a second instance for one window read to group
+    store.add("leaf0", "other")
 
     ticks = 0
-    calls, steps = [], []
+    calls, steps, groups = [], [], []
 
     def record(func: Callable, ticked: list[int]) -> Callable:
         def call(*args: Any, **kwargs: Any) -> Any:
@@ -549,6 +552,8 @@ async def test_tree_yields_to_the_event_loop(
     for name in ("get_run_ids", "get_briefs", "page_briefs"):
         monkeypatch.setattr(store.run_store, name, record(getattr(store.run_store, name), calls))
     monkeypatch.setattr(store.jobs, "get_dependents", record(store.jobs.get_dependents, steps))
+    grouping = record(apsis.downstream.get_upstream, groups)
+    monkeypatch.setattr(apsis.downstream, "get_upstream", grouping)
 
     async def ticker() -> None:
         nonlocal ticks
@@ -562,9 +567,27 @@ async def test_tree_yields_to_the_event_loop(
 
     assert len(tree.nodes) == n_jobs + len(leaves)
     assert ticks >= n_jobs
-    # the loop runs between calls into the run store and between walk steps
+    # the loop runs between calls into the run store, between walk steps and between instances
     assert calls == sorted(set(calls))
     assert steps == sorted(set(steps))
+    assert groups == sorted(set(groups))
+
+
+@pytest.mark.asyncio
+async def test_tree_cut_short_looks_no_further(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = {"root": (), "child": "root", "other": "root", "grandchild": "child"}
+    store = Store(tmp_path / "apsis.db", deps)
+    root = store.add("root")
+    store.add("child")
+    store.add("other")
+
+    lookups = store.record(monkeypatch, "get_run_ids")
+    tree = await store.tree(root, {"rerun": {"downstream": {"max_runs": 1}}})
+
+    assert tree.truncated
+    assert {l["job_id"] for l in lookups} == {"root", "child", "other"}
 
 
 @pytest.mark.parametrize(

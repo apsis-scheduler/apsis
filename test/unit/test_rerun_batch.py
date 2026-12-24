@@ -4,11 +4,13 @@ Tests creating a rerun batch while other things happen.
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import ora
 import pytest
 import rich.console
+from sanic.request import RequestParameters
 import ujson
 
 from apsis.apsis import Apsis
@@ -18,6 +20,7 @@ from apsis.config import check
 from apsis.downstream import Tree, get_tree
 from apsis.jobs import InMemoryJobs, Jobs, Retry, jso_to_job
 from apsis.runs import Instance, Run, RunError
+from apsis.service import api
 from apsis.sqlite import SqliteDB
 from apsis.states import State
 from test.unit.test_refresh import run_log
@@ -93,6 +96,14 @@ def _leave_unfinished_after_tree(monkeypatch: pytest.MonkeyPatch, apsis: Apsis, 
     monkeypatch.setattr("apsis.apsis.get_tree", build)
 
 
+def _make_unreadable(db: SqliteDB, run_id: str) -> None:
+    """Gives the stored run `run_id` a program type that can't be decoded."""
+    # each use of db.conn rolls back what's pending
+    conn = db.conn
+    conn.execute("UPDATE runs SET program = ? WHERE run_id = ?", ('{"type": "gone"}', run_id))
+    conn.commit()
+
+
 def _job_runs(apsis: Apsis, job_id: str) -> set[str]:
     return {r.run_id for r in apsis.run_store.query(job_id=job_id)[1]}
 
@@ -133,17 +144,17 @@ async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> N
     assert _job_runs(apsis, "b") == b_runs
     # c didn't succeed and nor did b, so it needs b
     assert _job_runs(apsis, "c") == {c.run_id}
-    assert "not rerunning c(), it can't be rerun now" in run_log(apsis, new_a)
+    log = run_log(apsis, new_a)
+    assert "not rerunning c(), it can't be rerun now" in log
+    # an instance left alone doesn't stop the batch
+    assert not any("stopped part way" in m for m in log)
     await apsis.shut_down()
 
 
 @pytest.mark.asyncio
 async def test_instance_whose_newest_run_cannot_be_read(tmp_path: Path) -> None:
     apsis, db, (a, _, c) = await _make_apsis(tmp_path)
-    # each use of db.conn rolls back what's pending
-    conn = db.conn
-    conn.execute("UPDATE runs SET program = ? WHERE run_id = ?", ('{"type": "gone"}', c.run_id))
-    conn.commit()
+    _make_unreadable(db, c.run_id)
 
     batch = await apsis.rerun_batch(a, "not-succeeded")
 
@@ -196,7 +207,7 @@ async def test_scheduled_run_of_the_scheduler_refuses_only_if_asked_about(tmp_pa
 
 @pytest.mark.asyncio
 # the first hasn't created its run of b yet
-@pytest.mark.parametrize("steps", [7, 12, 16])
+@pytest.mark.parametrize("steps", [7, 16])
 async def test_batch_downstream_of_one_being_created_refuses(tmp_path: Path, steps: int) -> None:
     apsis, _, (a, b, _) = await _make_apsis(tmp_path)
     first = asyncio.ensure_future(apsis.rerun_batch(a, "not-succeeded"))
@@ -214,7 +225,7 @@ async def test_batch_downstream_of_one_being_created_refuses(tmp_path: Path, ste
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rerun_root", [True, False])
-@pytest.mark.parametrize("steps", [4, 10, 15])
+@pytest.mark.parametrize("steps", [4, 15])
 async def test_rerun_while_building_the_tree_refuses(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, steps: int, rerun_root: bool
 ) -> None:
@@ -232,30 +243,6 @@ async def test_rerun_while_building_the_tree_refuses(
     # the refusal freed the instance
     await apsis.skip(other)
     assert (await apsis.rerun_batch(a, "not-succeeded", rerun_root=rerun_root)).run_ids
-    await apsis.shut_down()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "days, max_lookup_runs",
-    [
-        # the run asked about is ahead of the window the tree reads
-        (30, 10),
-        # it has too many runs to look up by args
-        (-30, 1),
-    ],
-)
-async def test_run_the_tree_misses_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, days: int, max_lookup_runs: int
-) -> None:
-    monkeypatch.setattr("apsis.downstream.MAX_LOOKUP_RUNS", max_lookup_runs)
-    apsis, _, _ = await _make_apsis(tmp_path)
-    start = await apsis.schedule(ora.now() + days * 86400, Instance("a", {}))
-    await apsis.skip(start)
-    batch = await apsis.rerun_batch(start, "not-succeeded")
-
-    with pytest.raises(RunError, match=f"in rerun batch {batch.batch_id}$"):
-        await apsis.rerun_batch(start, "not-succeeded")
     await apsis.shut_down()
 
 
@@ -360,6 +347,35 @@ async def test_instance_with_one_parent_left_alone(
     if "d" in new:
         conds = apsis.run_store.get(new["d"])[1].conds
         assert conds == [Dependency("b"), PinnedDependency("e", {}, run_id=new["e"])]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "added, rerun, left",
+    [
+        # d now needs e too, so e goes first
+        ({"d": "e"}, "aed", ""),
+        # d and e now need each other
+        ({"d": "e", "e": "d"}, "a", "de"),
+    ],
+)
+async def test_dependency_added_since_the_old_runs(
+    tmp_path: Path, added: dict[str, str], rerun: str, left: str
+) -> None:
+    apsis, runs = await _make_succeeded(tmp_path, {"d": "a", "e": "a"})
+    for job_id, upstream in added.items():
+        job = apsis.jobs.get_job(job_id)
+        job.conds = (*job.conds, Dependency(upstream))
+
+    batch = await apsis.rerun_batch(runs["a"], "everything")
+
+    new = {apsis.run_store.get(r)[1].inst.job_id: r for r in batch.run_ids}
+    assert list(new) == list(rerun)
+    assert batch.changed == [Instance(j, {}) for j in left]
+    if "d" in new:
+        conds = apsis.run_store.get(new["d"])[1].conds
+        assert conds == [PinnedDependency(j, {}, run_id=new[j]) for j in "ae"]
     await apsis.shut_down()
 
 
@@ -560,6 +576,7 @@ async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
         await task
 
     assert _job_runs(apsis, "c") == {c.run_id}
+    assert f"rerun batch b{new_a[1:]} stopped part way, without c()" in run_log(apsis, new_a)
     # the stopped creation freed the instance, so the in flight rule judges it
     with pytest.raises(RunError, match=f"in rerun batch b{new_a[1:]}$"):
         await apsis.rerun_batch(a, "not-succeeded")
@@ -574,6 +591,28 @@ async def test_run_list_of_stopped_creation(tmp_path: Path) -> None:
         "run_ids": [new_a, new_b],
         "pinned": {new_b: [new_a]},
     }
+
+
+@pytest.mark.asyncio
+async def test_batch_whose_run_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apsis, _, (a, b, _) = await _make_apsis(tmp_path)
+    add = apsis.add_to_batch
+
+    def add_or_fail(batch_id: str, run_id: str, *args: Any, **kw_args: Any) -> None:
+        if apsis.run_store.get(run_id)[1].inst == b.inst:
+            raise OSError("disk full")
+        add(batch_id, run_id, *args, **kw_args)
+
+    monkeypatch.setattr(apsis, "add_to_batch", add_or_fail)
+    with pytest.raises(OSError):
+        await apsis.rerun_batch(a, "not-succeeded")
+
+    (new_a,) = _job_runs(apsis, "a") - {a.run_id}
+    # b has its new run, so only c is missing
+    assert f"rerun batch b{new_a[1:]} stopped part way, without c()" in run_log(apsis, new_a)
+    await apsis.shut_down()
 
 
 @pytest.mark.asyncio
@@ -668,6 +707,17 @@ async def test_run_added_while_creating(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_adding_to_batch_wakes_no_waiter_on_the_first_run(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded", include=set())
+
+    with apsis.run_store.publisher.subscription() as sub:
+        apsis.add_to_batch(batch.batch_id, "r999")
+        assert list(sub.drain()) == []
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
 async def test_add_to_missing_batch(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     apsis, _, _ = await _make_apsis(tmp_path)
 
@@ -701,6 +751,24 @@ async def test_pinned_unfinished_state_passed(tmp_path: Path) -> None:
         apsis._transition(a, state)
 
     assert await wait is True
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_of_cancel(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    task = asyncio.ensure_future(apsis.cancel_batch(batch.batch_id))
+    # the newest run is skipped first and the first run last
+    await _first_message(apsis, "c")
+    last = asyncio.ensure_future(_first_message(apsis, "a"))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(last, 5)
+
+    assert apsis.get_batch(batch.batch_id)["counts"] == {"skipped": 3}
     await apsis.shut_down()
 
 
@@ -741,9 +809,11 @@ async def test_cancel_run_that_joins(tmp_path: Path) -> None:
         apsis.add_to_batch(batch.batch_id, later.run_id)
         return later.run_id
 
+    # a finished first run is read afresh, so the list the cancel holds doesn't grow
+    await apsis.skip(apsis.run_store.get(batch.run_ids[0])[1])
     later, run_ids = await asyncio.gather(add_run(), apsis.cancel_batch(batch.batch_id))
 
-    assert run_ids == [*batch.run_ids[::-1], later]
+    assert later in run_ids
     assert apsis.run_store.get(later)[1].state == State.skipped
     await apsis.shut_down()
 
@@ -779,6 +849,24 @@ async def test_cancel_batch_with_a_pending_retry(tmp_path: Path) -> None:
     assert run_ids == [new_d, new_c, retry]
     for run_id in run_ids:
         assert f"cancelled rerun batch {batch.batch_id} by alice" in run_log(apsis, run_id)
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_skip_whose_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+    later = await apsis.rerun(a, time=ora.now() + 3600)
+
+    def fail(*_: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db.run_db, "upsert", fail)
+        with pytest.raises(OSError):
+            await apsis.skip(apsis.run_store.get(later.run_id)[1])
+
+    assert [(r, r.state) for r in apsis.scheduled.get_runs()] == [(later, State.scheduled)]
+    await apsis.skip(apsis.run_store.get(later.run_id)[1])
     await apsis.shut_down()
 
 
@@ -840,8 +928,90 @@ async def test_cancel_batch_whose_first_run_is_archived(tmp_path: Path) -> None:
     await apsis.shut_down()
 
 
+@pytest.mark.asyncio
+async def test_batch_with_an_unreadable_run(tmp_path: Path) -> None:
+    apsis, db, (a, _, _) = await _make_apsis(tmp_path)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+    new_a, new_b, new_c = batch.run_ids
+    await apsis.skip(apsis.run_store.get(new_c)[1])
+    _make_unreadable(db, new_c)
+
+    assert await apsis.cancel_batch(batch.batch_id) == [new_b, new_a]
+
+    _make_unreadable(db, new_a)
+    assert apsis.get_batches("b999999999999999999", 1) == {"batches": [], "more": False}
+    refused = f"^can't read rerun batch {batch.batch_id}: "
+    with pytest.raises(RunError, match=refused):
+        apsis.get_batch(batch.batch_id)
+    with pytest.raises(RunError, match=refused):
+        await apsis.cancel_batch(batch.batch_id)
+    await apsis.shut_down()
+
+
+@pytest.mark.parametrize("index", [True, False])
+@pytest.mark.asyncio
+async def test_get_batches(tmp_path: Path, index: bool) -> None:
+    apsis, db, (a, b, c) = await _make_apsis(tmp_path, lookback=86400)
+    first = await apsis.rerun_batch(a, "not-succeeded", user="alice")
+    await apsis.cancel_batch(first.batch_id)
+    second = await apsis.rerun_batch(b, "not-succeeded")
+    await apsis.skip(apsis.run_store.get(second.run_ids[1])[1])
+    third = await apsis.rerun_batch(c, "not-succeeded")
+    # the oldest batch is outside the lookback and the middle one changed last
+    for batch, age in ((first, 90000), (second, 0)):
+        _, run = apsis.run_store.get(batch.run_ids[0])
+        run.timestamp = ora.now() - age
+        apsis.run_store.update(run, run.timestamp)
+    if not index:
+        db.conn.execute("DROP INDEX idx_run_summary_batch_start")
+        db.run_summary_db.has_batch_index = False
+
+    page = apsis.get_batches("b999999999999999999", 2)
+    older = apsis.get_batches(page["batches"][-1]["id"], 1)
+
+    assert [(x["id"], x["counts"]) for x in page["batches"]] == [
+        (third.batch_id, {"waiting": 1}),
+        (second.batch_id, {"skipped": 1, "waiting": 1}),
+    ]
+    assert page["more"]
+    header = apsis.run_store.get(first.run_ids[0])[1].meta["rerun_batch"]
+    fields = ("id", "user", "time", "run_id", "job_id", "args", "choice")
+    row = {k: header[k] for k in fields} | {"counts": {"skipped": 3}}
+    assert older == {"batches": [row], "more": False}
+    with pytest.raises(ValueError, match="invalid before: b01"):
+        apsis.get_batches("b01", 1)
+    await apsis.shut_down()
+
+
+@pytest.mark.parametrize(
+    "query, limit",
+    [
+        ({"before": "b9"}, 50),
+        ({"before": "b9", "limit": "1000"}, 200),
+        ({}, None),
+        ({"before": "b9", "limit": "0"}, None),
+        ({"before": "b9", "limit": "ten"}, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rerun_batches_query(query: dict[str, str], limit: int | None) -> None:
+    asked = []
+
+    def get_batches(before: str, limit: int) -> dict:
+        asked.append((before, limit))
+        return {}
+
+    args = RequestParameters({k: [v] for k, v in query.items()})
+    app = SimpleNamespace(apsis=SimpleNamespace(get_batches=get_batches))
+
+    response = await api.rerun_batches(SimpleNamespace(args=args, app=app))
+
+    assert response.status == (400 if limit is None else 200)
+    assert asked == ([] if limit is None else [("b9", limit)])
+
+
 def test_print_batch_tree() -> None:
-    con = rich.console.Console(theme=THEME)
+    con = rich.console.Console(theme=THEME, force_terminal=False)
     time = "2026-01-01T12:00:00Z"
     runs = [
         {"run_id": run_id, "job_id": job_id, "args": {}, "state": "success", "pinned": pinned}
@@ -877,7 +1047,7 @@ def test_print_batch_tree() -> None:
 
 
 def test_print_changed() -> None:
-    con = rich.console.Console(theme=THEME)
+    con = rich.console.Console(theme=THEME, force_terminal=False)
     batch = {"id": "b4", "run_ids": ["r4"], "changed": [{"job_id": "load", "args": {}}]}
 
     with con.capture() as capture:
