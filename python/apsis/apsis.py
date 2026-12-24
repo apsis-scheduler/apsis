@@ -1,4 +1,6 @@
 import asyncio
+from collections import Counter
+from collections.abc import Mapping, Sequence, Set
 from functools import partial
 import gc
 import itertools
@@ -6,14 +8,27 @@ import logging
 import math
 from mmap import PAGESIZE
 from ora import now, Time
+import re
 import resource
 import sys
 import traceback
+import ujson
 
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
-from .downstream import MAX_TREE_BUILDS, Tree, get_tree
+from .cond.dependency import get_pins, pin
+from .downstream import (
+    BUSY_STATES,
+    MAX_TREE_BUILDS,
+    Batch,
+    Node,
+    Tree,
+    get_creation_order,
+    get_left_out,
+    get_tree,
+)
+from .exc import SchemaError
 from .host_group import config_host_groups
 from .jobs import Jobs, load_jobs_dir, diff_jobs_dirs
 from .lib.api import run_to_summary_jso
@@ -28,8 +43,8 @@ from . import runs
 from .run_log import RunLog
 from .run_snapshot import snapshot_run
 from .running import _process_updates
-from .runs import Run, RunStore, RunError, MissingArgumentError, ExtraArgumentError
-from .runs import validate_args, bind
+from .runs import Instance, Run, RunStore, RunError, MissingArgumentError, ExtraArgumentError
+from .runs import validate_args, bind, run_number
 from .scheduled import ScheduledRuns
 from .scheduler import Scheduler, get_insts_to_schedule
 from .service import messages
@@ -83,10 +98,14 @@ class Apsis:
         self.__stopping_tasks = TaskGroup(log)
         # One task for each running action.
         self.__action_tasks = TaskGroup(log)
+        # one task for each rerun batch being created
+        self.__batch_tasks = TaskGroup(log)
         # Running program instances, keyed by run_id. Not persisted to DB.
         self._running_programs = {}
         # limits the downstream trees being built at once
         self.__tree_builds = asyncio.Semaphore(MAX_TREE_BUILDS)
+        # instances whose rerun batch is being built or created
+        self.__batch_roots: set[Instance] = set()
 
         self.cfg = cfg
         # FIXME: This should go in `apsis.config.config_globals` or similar.
@@ -467,7 +486,15 @@ class Apsis:
     # FIXME: Move the API elsewhere.
 
     async def schedule(
-        self, time, inst, *, expected=False, stop_time=None, meta={}, user: str | None = None
+        self,
+        time,
+        inst,
+        *,
+        expected=False,
+        stop_time=None,
+        meta: dict | None = None,
+        user: str | None = None,
+        pins: Mapping[Instance, str] | None = None,
     ):
         """
         Creates and schedules a new run.
@@ -483,6 +510,8 @@ class Apsis:
           Initial run metadata.
         :param user:
           If not none, user who scheduled the run, recorded in the run log.
+        :param pins:
+          Run ID to wait on for each upstream instance to pin.
         :return:
           The run, either scheduled or error.
         """
@@ -497,14 +526,14 @@ class Apsis:
         # Create the run and add it to the run store, which assigns it a run ID
         # and persists it.
         run = Run(inst, expected=expected)
-        run.meta.update(meta)
+        run.meta.update(meta or {})
         # runs that fail to validate or bind keep their schedule time
         run.times["schedule"] = times["schedule"]
         self.run_store.add(run)
 
         # Check that the run is valid and get it ready.
         try:
-            self.__bind(run)
+            self.__bind(run, pins or {})
             # Add the stop time, if any.
             if stop_time is not None:
                 times["stop"] = stop_time
@@ -538,7 +567,8 @@ class Apsis:
         Unschedules the run and sets it to the skipped state.
         """
         if run.state == State.scheduled:
-            self.scheduled.unschedule(run)
+            if not self.scheduled.unschedule(run):
+                raise RunError(f"can't skip {run.run_id}, it isn't on the schedule")
 
         elif run.state == State.waiting:
             # Cancel the waiting task.
@@ -556,7 +586,8 @@ class Apsis:
         """
         by = "override" if user is None else user
         if run.state == State.scheduled:
-            self.scheduled.unschedule(run)
+            if not self.scheduled.unschedule(run):
+                raise RunError(f"can't start {run.run_id}, it isn't on the schedule")
             self.run_log.info(run, f"scheduled run started by {by}")
             self._wait(run)
 
@@ -645,19 +676,20 @@ class Apsis:
         fresh = Run(run.inst)
         fresh.run_id = run.run_id
         try:
-            self.__bind(fresh)
+            self.__bind(fresh, get_pins(run.conds))
         except Exception as exc:
             raise RunError(f"can't refresh {run.run_id}: {exc}") from exc
         return fresh
 
-    def __bind(self, run: Run) -> None:
+    def __bind(self, run: Run, pins: Mapping[Instance, str]) -> None:
         """
-        Binds `run` to the current config of its job and attaches the job's
-        labels.
+        Binds `run` to the current config of its job, pins its dependencies on
+        the instances in `pins`, and attaches the job's labels.
         """
         job = self.jobs.get_job(run.inst.job_id)
         validate_args(run, job.params)
         bind(run, job, self.jobs)
+        run.conds = pin(run.conds, pins)
         run.meta["job"] = {"labels": job.meta.get("labels", [])}
 
     async def __cancel_wait(self, run: Run, operation: str) -> None:
@@ -708,7 +740,15 @@ class Apsis:
         async with self.__tree_builds:
             return await get_tree(self.run_store, self.jobs, self.cfg, run)
 
-    async def rerun(self, run, *, time=None, meta={}, user: str | None = None):
+    async def rerun(
+        self,
+        run: Run,
+        *,
+        time: Time | str | None = None,
+        meta: dict | None = None,
+        user: str | None = None,
+        pins: Mapping[Instance, str] | None = None,
+    ) -> Run:
         """
         Creates a rerun of `run`.
 
@@ -717,14 +757,259 @@ class Apsis:
           immediately.
         :param meta:
           Initial metadata for the rerun.
+        :param pins:
+          Run ID to wait on for each upstream instance to pin.
         """
         # Create the new run.
         log.info(f"rerun: {run.run_id} at {time or 'now'}")
         new_run = await self.schedule(
-            time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user
+            time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user, pins=pins
         )
         self.run_log.info(new_run, by_user(f"scheduled as rerun of {run.run_id}", user))
         return new_run
+
+    def __get_busy(self, inst: Instance) -> list[Run]:
+        """Returns the unfinished runs of `inst` that keep it from being rerun."""
+        # the db has all of these, memory lacks some scheduled ones
+        _, runs = self.run_store.query(
+            job_id=inst.job_id, args=inst.args, state=BUSY_STATES, limit_lookback=False
+        )
+        # not counting runs the scheduler has only scheduled
+        return [r for r in runs if not r.expected]
+
+    def __get_refusal(self, run: Run) -> RunError | None:
+        """Returns why `run` can't be rerun with downstream runs, or none."""
+        busy = self.__get_busy(run.inst)
+        if run.state in BUSY_STATES:
+            busy.append(run)
+        if not busy:
+            return None
+        newest = max(busy, key=lambda r: run_number(r.run_id))
+        if in_batch := newest.meta.get("rerun_batch"):
+            msg = f"is already being rerun in rerun batch {in_batch['id']}"
+        else:
+            msg = f"has a run in flight, {newest.run_id}"
+        return RunError(f"{run.inst} {msg}")
+
+    async def rerun_batch(
+        self,
+        run: Run,
+        choice: str,
+        *,
+        include: Set[Instance] | None = None,
+        rerun_root: bool = True,
+        user: str | None = None,
+    ) -> Batch:
+        """
+        Reruns `run` and the downstream instances a `choice` rerun includes,
+        each new run waiting on the new runs upstream of it.
+
+        :param include:
+          The only downstream instances that may be rerun, or `None` for all.
+        :param rerun_root:
+          If false, rerun only the downstream instances.
+        :raise RunError:
+          No runs were created.
+        """
+        if run.inst in self.__batch_roots:
+            raise RunError(f"{run.inst} is already being rerun")
+        # refuse before building a tree, creating the batch checks again
+        if refusal := self.__get_refusal(run):
+            raise refusal
+        self.__batch_roots.add(run.inst)
+        try:
+            tree = await self.get_downstream_tree(run)
+            root, *downstream = tree.nodes
+            excluded = set() if include is None else {n.inst for n in downstream} - include
+            left_out = get_left_out(tree.nodes, choice, excluded)
+            included = [n for n in downstream if n.inst not in left_out]
+            # the root goes first even if it depends on itself
+            order = ([root] if rerun_root else []) + get_creation_order(included)
+            # an expected run may start while creating, which mustn't change how nodes are judged
+            for node in included:
+                node.runs = [r for r in node.runs if not r.expected]
+
+            # named but left out or not in the tree
+            batch = Batch(changed=sorted((include or set()) - {n.inst for n in order}))
+            # a task of its own, which carries on if the caller is cancelled
+            task = self.__batch_tasks.add(
+                f"rerun batch of {run.run_id} {id(batch)}",
+                self.__create_batch(batch, run, choice, tree.nodes, order, user),
+            )
+        except BaseException:
+            self.__batch_roots.discard(run.inst)
+            raise
+        task.add_done_callback(lambda _: self.__batch_roots.discard(run.inst))
+        if refusal := await asyncio.shield(task):
+            raise refusal
+
+        if not batch.run_ids:
+            raise RunError(f"nothing to rerun downstream of {run.run_id}")
+        return batch
+
+    async def __create_batch(
+        self,
+        batch: Batch,
+        run: Run,
+        choice: str,
+        nodes: Sequence[Node],
+        order: Sequence[Node],
+        user: str | None,
+    ) -> RunError | None:
+        """Creates the runs of `batch` for the nodes in `order`, or returns why it won't."""
+        root = nodes[0]
+        # a refusal is returned since the task group logs what a task raises
+        if (not order or order[0] is not root) and (refusal := self.__get_refusal(run)):
+            return refusal
+        created = {}
+        # empty until an instance is left alone
+        left_out = {}
+        try:
+            for node in order:
+                # don't stall the scheduler on a large batch
+                await asyncio.sleep(0)
+                if node.inst in left_out:
+                    # it needs a parent that was left alone
+                    batch.changed.append(node.inst)
+                    continue
+                if node is root:
+                    # don't await between this check and creating the run
+                    if refusal := self.__get_refusal(run):
+                        return refusal
+                    prior = run
+                else:
+                    try:
+                        prior = self.run_store.get_newest_unexpected(node.inst, busy=BUSY_STATES)
+                    except (LookupError, SchemaError):
+                        # a stored run that can't be read
+                        prior = None
+                    # leave alone an instance with an unfinished run or whose newest run isn't
+                    # the one in the tree, not counting expected runs
+                    if prior is None or prior.run_id != node.newest_unexpected.run_id:
+                        batch.changed.append(node.inst)
+                        # named exclusions can't affect order, so what's changed is enough
+                        left_out = get_left_out(nodes, choice, set(batch.changed))
+                        continue
+
+                meta = {"rerun_batch": {"id": batch.batch_id}} if batch.run_ids else {}
+                new_run = await self.rerun(prior, meta=meta, user=user, pins=created)
+                batch.run_ids.append(new_run.run_id)
+                header = None
+                if batch.batch_id is None:
+                    # the first run's number names the batch and it keeps the header
+                    batch.batch_id = f"b{run_number(new_run.run_id)}"
+                    header = {
+                        "id": batch.batch_id,
+                        "user": user,
+                        "time": str(now()),
+                        "run_id": run.run_id,
+                        "job_id": run.inst.job_id,
+                        "args": run.inst.args,
+                        "choice": choice,
+                        "run_ids": [],
+                    }
+                    self.run_log.info(run, by_user(f"started rerun batch {batch.batch_id}", user))
+                waits = list(get_pins(new_run.conds).values())
+                # save the list after each run so a hard stop can't lose it
+                self.add_to_batch(batch.batch_id, new_run.run_id, header, pinned=waits)
+
+                msg = f"in rerun batch {batch.batch_id}"
+                if waits:
+                    msg += f", waits on {', '.join(waits)}"
+                self.run_log.info(new_run, msg)
+                created[node.inst] = new_run.run_id
+        finally:
+            if batch.run_ids:
+                _, first = self.run_store.get(batch.run_ids[0])
+                for inst in batch.changed:
+                    self.run_log.info(first, f"not rerunning {inst}, it can't be rerun now")
+
+    def add_to_batch(
+        self, batch_id: str, run_id: str, header: dict | None = None, *, pinned: Sequence[str] = ()
+    ) -> None:
+        """Adds `run_id`, pinned to `pinned`, to batch `batch_id`, saving a new `header` first."""
+        try:
+            # get the first run each time since it may have finished and changed
+            first = self.__get_batch_first(batch_id)
+        except LookupError:
+            log.warning(f"no first run of rerun batch {batch_id}, not listing {run_id}")
+            return
+        if header is not None:
+            first.meta["rerun_batch"] = header
+        first.meta["rerun_batch"]["run_ids"].append(run_id)
+        if pinned:
+            first.meta["rerun_batch"].setdefault("pinned", {})[run_id] = list(pinned)
+        self.run_store.update(first, now())
+        if header is not None:
+            # the first run was published before it had the header
+            self.summary_publisher.publish(messages.make_run_transition(first))
+
+    def __get_batch_first(self, batch_id: str) -> Run:
+        """Returns the first run of rerun batch `batch_id`, whose number is in the ID."""
+        # only plain numbers that fit sqlite reach the run store, so not b04
+        match = re.fullmatch(r"b([1-9][0-9]{0,17})", batch_id)
+        if match is None:
+            raise LookupError(f"no rerun batch {batch_id}")
+        _, first = self.run_store.get(f"r{match[1]}")
+        return first
+
+    def __get_batch_header(self, batch_id: str) -> dict:
+        """Returns the header of rerun batch `batch_id`, raising `LookupError` if there is none."""
+        header = self.__get_batch_first(batch_id).meta.get("rerun_batch", {})
+        if header.get("id") != batch_id:
+            raise LookupError(f"no rerun batch {batch_id}")
+        return header
+
+    def get_batch(self, batch_id: str) -> dict:
+        """Returns the header, runs, and state counts of rerun batch `batch_id`."""
+        header = self.__get_batch_header(batch_id)
+        pinned = header.get("pinned", {})
+        summaries = self.run_store.get_summaries(header["run_ids"])
+        runs = [ujson.loads(s)["run_summary"] for s in summaries]
+        return {
+            **{k: header[k] for k in ("id", "user", "time", "run_id", "choice")},
+            "runs": [r | {"pinned": pinned.get(r["run_id"], [])} for r in runs],
+            "counts": Counter(r["state"] for r in runs),
+        }
+
+    async def cancel_batch(self, batch_id: str, *, user: str | None = None) -> list[str]:
+        """Skips the scheduled and waiting runs of rerun batch `batch_id` and returns their IDs."""
+        run_ids = self.__get_batch_header(batch_id)["run_ids"]
+        skipped = []
+        visited = 0
+        while visited < len(run_ids):
+            new_ids = run_ids[visited:]
+            visited = len(run_ids)
+            # where each run goes in the order, which for a retry is its original's place
+            places = {}
+            for run_id in new_ids:
+                # don't stall the scheduler on a large batch
+                await asyncio.sleep(0)
+                try:
+                    _, run = self.run_store.get(run_id)
+                except LookupError:
+                    # the run is gone, like an archived one
+                    continue
+                places[run_id] = run_number(run.meta.get("retry", {}).get("original", run_id))
+            # newest first, so a run is skipped before the runs it's pinned to
+            for run_id in sorted(places, key=places.__getitem__, reverse=True):
+                await asyncio.sleep(0)
+                try:
+                    # get it again since a scheduled run read earlier may have started
+                    _, run = self.run_store.get(run_id)
+                    await self.skip(run, user=user)
+                except (LookupError, RunError):
+                    # gone, or not scheduled or waiting
+                    continue
+                self.run_log.info(run, by_user(f"cancelled rerun batch {batch_id}", user))
+                skipped.append(run_id)
+            # read the list again to include runs that joined while this yielded
+            try:
+                run_ids = self.__get_batch_header(batch_id)["run_ids"]
+            except LookupError:
+                # the first run is gone
+                break
+        return skipped
 
     async def stop_run(self, run, *, user: str | None = None):
         """
@@ -785,6 +1070,8 @@ class Apsis:
     async def shut_down(self):
         log.info("shutting down Apsis")
         gc.disable()
+        # batches go first so they create no more runs
+        await self.__batch_tasks.cancel_all()
         await self.__action_tasks.cancel_all()
         await self.__wait_tasks.cancel_all()
         await self.__run_tasks.cancel_all()

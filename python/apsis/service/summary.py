@@ -48,10 +48,12 @@ class SummaryScope:
     job_ids: frozenset[str] | None = None
     # window of runs to send on init instead of all runs of the jobs
     window: WindowSpec | None = None
+    # send only the runs in a rerun batch
+    rerun_batches: bool = False
 
     @property
     def scoped(self) -> bool:
-        return self.types != ALL_TYPES or self.job_ids is not None
+        return self.types != ALL_TYPES or self.job_ids is not None or self.rerun_batches
 
 
 def parse_summary_scope(query_string: str, jobs: Jobs) -> SummaryScope:
@@ -60,7 +62,9 @@ def parse_summary_scope(query_string: str, jobs: Jobs) -> SummaryScope:
 
     `init` is a flag, `types` a comma separated list of message families,
     `job_id` a repeatable job ID, and `dependents_of` a repeatable job ID
-    whose dependent jobs are added to the job IDs.
+    whose dependent jobs are added to the job IDs.  `rerun_batches` is a flag
+    that keeps only the runs in a rerun batch, and can't go with job IDs or
+    `time`.
 
     With `time`, an ISO time or `now`, init sends a window of runs around it
     as the web UI runs list shows them, and types default to `run`.  The
@@ -95,8 +99,14 @@ def parse_summary_scope(query_string: str, jobs: Jobs) -> SummaryScope:
         if len(job_ids) > MAX_JOB_IDS:
             raise ValueError(f"more than {MAX_JOB_IDS} job IDs")
 
+    rerun_batches = "rerun_batches" in query
+    if rerun_batches and (window or job_ids is not None):
+        raise ValueError("rerun_batches can't go with job IDs or time")
+
     if not window:
-        return SummaryScope(init="init" in query, types=types, job_ids=job_ids)
+        return SummaryScope(
+            init="init" in query, types=types, job_ids=job_ids, rerun_batches=rerun_batches
+        )
 
     time = one("time", None)
     limit = int(one("limit", "50"))
@@ -155,6 +165,8 @@ def make_summary_predicate(scope: SummaryScope) -> Callable[[dict], bool]:
         job_id = _get_job_id(msg)
         if scope.job_ids is not None and job_id is not None and job_id not in scope.job_ids:
             return False
+        if scope.rerun_batches and "run_summary" in msg:
+            return "rerun_batch" in msg["run_summary"]
         if window is not None and "run_summary" in msg:
             run = msg["run_summary"]
             return window.job_filter.matches(run["job_id"], run["labels"]) and args_match(
@@ -207,7 +219,10 @@ async def send_scoped_init(
     """
     await _send_jobs_and_conns(apsis, ws, scope)
     if "run" in scope.types:
-        if scope.job_ids is None:
+        if scope.rerun_batches:
+            for page in apsis.run_store.batch_summaries():
+                await _send(ws, page)
+        elif scope.job_ids is None:
             for page in apsis.run_store.summaries():
                 await _send(ws, page)
         else:

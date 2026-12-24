@@ -275,6 +275,33 @@ async def test_retry_schedule_exception_keeps_failure():
 
 
 @pytest.mark.asyncio
+async def test_retry_batch_list_exception_keeps_retry():
+    """
+    An exception while listing a retry in its rerun batch doesn't lose the retry.
+    """
+    apsis, run = _make_run([ProgramRunning(RUN_STATE), ProgramFailure("exit code 1")])
+    run.meta["rerun_batch"] = {"id": "b0"}
+    apsis.jobs = InMemoryJobs([Job("job", retry=Retry(1, 0))])
+
+    async def rerun(run, **kw_args):
+        new_run = Run(run.inst)
+        new_run.run_id = "r1"
+        return new_run
+
+    def add_to_batch(batch_id, run_id, **kw_args):
+        raise RuntimeError("database is locked")
+
+    apsis.rerun = rerun
+    apsis.add_to_batch = add_to_batch
+
+    await _process_updates(apsis, run)
+
+    assert run.state == State.failure
+    assert run.meta["retry"] == {"attempt": 0, "count": 1, "pending": True, "next": "r1"}
+    assert "adding retry to rerun batch failed" in apsis.run_log.messages
+
+
+@pytest.mark.asyncio
 async def test_retry_error_after_start():
     """
     A run that errors after its program started is retried.
@@ -283,7 +310,7 @@ async def test_retry_error_after_start():
     apsis.jobs = InMemoryJobs([Job("job", retry=Retry(1, 0))])
     metas = []
 
-    async def rerun(run, *, time, meta):
+    async def rerun(run, *, time, meta, pins):
         metas.append(meta)
         new_run = Run(run.inst)
         new_run.run_id = "r1"

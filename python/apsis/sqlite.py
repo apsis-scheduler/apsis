@@ -326,25 +326,22 @@ sa.Index("idx_runs_schedule", sa.func.json_extract(TBL_RUNS.c.times, "$.schedule
 # indexes that run window queries name with INDEXED BY
 WINDOW_INDEXES = frozenset({"idx_runs_schedule", "idx_runs_job_args"})
 
-TBL_RUNS_SELECT = sa.select(
-    [
-        TBL_RUNS.columns[n]
-        for n in (
-            "rowid",
-            "run_id",
-            "timestamp",
-            "job_id",
-            "args",
-            "state",
-            "program",
-            "conds",
-            "actions",
-            "times",
-            "meta",
-            "run_state",
-        )
-    ]
+# columns that make up a run, in the order they're decoded
+RUN_COLUMNS = (
+    "rowid",
+    "run_id",
+    "timestamp",
+    "job_id",
+    "args",
+    "state",
+    "program",
+    "conds",
+    "actions",
+    "times",
+    "meta",
+    "run_state",
 )
+TBL_RUNS_SELECT = sa.select([TBL_RUNS.columns[n] for n in RUN_COLUMNS])
 
 
 class RunDB:
@@ -564,11 +561,11 @@ class RunDB:
         except ValueError:
             # match main: unknown/malformed IDs are just LookupError, not 500.
             raise LookupError(f"no run: {run_id}")
-        with self.__engine.begin() as conn:
-            run_or_none = list(self.__query_runs(conn, TBL_RUNS.c.rowid == rowid))
-            if len(run_or_none) == 0:
-                raise LookupError(f"no run: {run_id}")
-            (run,) = run_or_none
+        # sql instead of sqlalchemy for performance
+        rows = self.__read(f"SELECT {', '.join(RUN_COLUMNS)} FROM runs WHERE rowid = ?", (rowid,))
+        if len(rows) == 0:
+            raise LookupError(f"no run: {run_id}")
+        (run,) = self.__decode_rows(rows)
         return run
 
     def query(
@@ -693,6 +690,18 @@ class RunDB:
         return self.__query_briefs(
             "job_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?", (job_id, max_rowid, limit)
         )
+
+    def get_newest_run_id(
+        self, job_id: str, args: dict[str, str], *, busy: Iterable[State]
+    ) -> str | None:
+        """Returns the newest run ID of `job_id` with exactly `args`, unless one is `busy`."""
+        # one read of the instance's runs through idx_runs_job_args
+        ((rowid, is_busy),) = self.__read(
+            "SELECT max(rowid), max(state IN (SELECT value FROM json_each(?))) FROM runs"
+            " WHERE job_id = ? AND args = ?",
+            (json.dumps([s.name for s in busy]), job_id, canonical_args_json(args)),
+        )
+        return None if rowid is None or is_busy else _make_run_id(rowid)
 
     def query_run_ids(
         self,
@@ -874,6 +883,10 @@ class RunDB:
 # -------------------------------------------------------------------------------
 
 
+# rerun batch of a run summary, written the same as idx_run_summary_batch
+SUMMARY_BATCH_SQL = "json_extract(payload, '$.run_summary.rerun_batch')"
+
+
 class RunSummaryDB:
     TABLE = sa.Table(
         "run_summary",
@@ -885,11 +898,23 @@ class RunSummaryDB:
         # this is benchmarked to improve full query time by 1.5x and allows streaming sorted rows before the query
         # completes
         sa.Index("idx_timestamp", "timestamp"),
+        # just the runs in a rerun batch, so listing them doesn't read every summary
+        sa.Index(
+            "idx_run_summary_batch",
+            "timestamp",
+            sqlite_where=sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"),
+        ),
     )
 
     def __init__(self, engine):
         self.__engine = engine
         self.__connection = engine.connect().connection
+        self.has_batch_index = bool(
+            self.__connection.connection.execute(
+                "SELECT 1 FROM sqlite_master"
+                " WHERE type = 'index' AND name = 'idx_run_summary_batch'"
+            ).fetchall()
+        )
 
     def upsert(self, run: Run) -> None:
         from .service.messages import make_run_summary
@@ -912,9 +937,11 @@ class RunSummaryDB:
         )
         self.__connection.connection.commit()
 
-    def query(self, min_timestamp: ora.Time | None = None) -> Iterator[list[str]]:
+    def query(
+        self, min_timestamp: ora.Time | None = None, *, rerun_batches: bool = False
+    ) -> Iterator[list[str]]:
         """
-        Yields run summary payloads newest first, one list per DB page.
+        Yields pages of run summary payloads newest first, batch runs only if `rerun_batches`.
         """
         # Use independent paged queries to prevent holding a read cursor across the yield, which seems to cause
         # write-lock errors when paired with litestream. Note that his problem isn't fully understood and hasn't been
@@ -924,15 +951,30 @@ class RunSummaryDB:
         # fetch from a static snapshot; when summary timestamps are updated mid-iteration they will be missing from the
         # query. This is ok because the websocket summary endpoint replays all new updates during the query using the
         # summary publisher.
+        timestamp, payload = self.TABLE.c.timestamp, self.TABLE.c.payload
+        select = sa.select(timestamp, payload)
+        if rerun_batches and self.has_batch_index:
+            # sqlalchemy has no indexed by for sqlite, so the table is text and the columns bare
+            timestamp, payload = sa.column("timestamp"), sa.column("payload")
+            select = (
+                sa.select(timestamp, payload)
+                .select_from(sa.text("run_summary INDEXED BY idx_run_summary_batch"))
+                .where(sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"))
+            )
+        elif rerun_batches:
+            # null outside a batch so that a page still reads a fixed number of rows
+            batch = sa.func.json_extract(payload, "$.run_summary.rerun_batch")
+            select = sa.select(timestamp, sa.case((batch.is_not(None), payload)))
+
         max_ts = None
         while True:
             with self.__engine.begin() as conn:
-                stmt = sa.select(self.TABLE.c.timestamp, self.TABLE.c.payload)
+                stmt = select
                 if min_timestamp is not None:
-                    stmt = stmt.where(self.TABLE.c.timestamp >= dump_time(min_timestamp))
+                    stmt = stmt.where(timestamp >= dump_time(min_timestamp))
                 if max_ts is not None:
-                    stmt = stmt.where(self.TABLE.c.timestamp < max_ts)
-                stmt = stmt.order_by(self.TABLE.c.timestamp.desc())
+                    stmt = stmt.where(timestamp < max_ts)
+                stmt = stmt.order_by(timestamp.desc())
                 stmt = stmt.limit(SUMMARY_PAGE_SIZE)
                 rows = conn.execute(stmt).fetchall()
 
@@ -941,7 +983,7 @@ class RunSummaryDB:
 
             max_ts = rows[-1][0]
             count = len(rows)
-            payloads = [r[1] for r in rows]
+            payloads = [r[1] for r in rows if r[1] is not None]
             del rows
 
             yield payloads
@@ -1030,6 +1072,7 @@ class RunLogDB:
 
     def __init__(self, engine):
         self.__engine = engine
+        self.__connection = engine.connect().connection
         self.__cache = {}
 
     def cache(self, run_id: str, timestamp: ora.Time, message: str):
@@ -1041,13 +1084,12 @@ class RunLogDB:
         self.__cache.setdefault(run_id, []).append(values)
 
     def insert(self, run_id: str, timestamp: ora.Time, message: str):
-        values = {
-            "run_id": run_id,
-            "timestamp": dump_time(timestamp),
-            "message": str(message),
-        }
-        with self.__engine.begin() as conn:
-            conn.execute(self.TABLE.insert().values(**values))
+        # sql instead of sqlalchemy for performance
+        self.__connection.connection.execute(
+            "INSERT INTO run_history (run_id, timestamp, message) VALUES (?, ?, ?)",
+            (run_id, dump_time(timestamp), str(message)),
+        )
+        self.__connection.connection.commit()
 
     def flush(self, run_id):
         """

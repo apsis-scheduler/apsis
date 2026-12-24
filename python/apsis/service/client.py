@@ -486,6 +486,37 @@ class Client:
         (run,) = self.__post("/api/v1/runs", run_id, "rerun", data={})["runs"].values()
         return run
 
+    def rerun_batch(
+        self,
+        run_id: str,
+        choice: str,
+        *,
+        include: list[dict] | None = None,
+        rerun_root: bool = True,
+    ) -> dict:
+        """
+        Reruns `run_id` and its downstream instances as one rerun batch.
+
+        :param include:
+          The only downstream instances that may be rerun, each with `job_id`
+          and `args`, or `None` for all.
+        """
+        data = {"downstream": choice, "rerun_root": rerun_root}
+        data |= nkey("include", include)
+        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+
+    def get_rerun_batch(self, batch_id: str) -> dict:
+        """
+        Returns a rerun batch with its runs and counts by state.
+        """
+        return self.__get("/api/v1/rerun_batches", batch_id)
+
+    def cancel_rerun_batch(self, batch_id: str) -> list[str]:
+        """
+        Skips the scheduled and waiting runs of a rerun batch and returns their IDs.
+        """
+        return self.__post("/api/v1/rerun_batches", batch_id, "cancel")["run_ids"]
+
     def __schedule(self, time, job_spec, *, count=None, stop_time=None):
         time = "now" if time == "now" else str(Time(time))
         stop_time = None if stop_time is None else str(stop_time)

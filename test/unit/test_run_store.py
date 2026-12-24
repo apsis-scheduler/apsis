@@ -479,6 +479,36 @@ def test_summaries_persisted_transition(tmp_path, monkeypatch):
     assert summary_ids([first, *it]) == [run_ids[2], run_ids[1]]
 
 
+def test_newest_unexpected_run_of_an_instance(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    inst = Instance("job", {"a": "1"})
+    busy = {State.running}
+    _schedule(store, Run(inst, expected=True))
+    assert store.get_newest_unexpected(inst, busy=busy) is None
+
+    _persist_run(store, "job", {"a": "1"})
+    # like one a person scheduled for later
+    later = Run(inst)
+    _schedule(store, later)
+    # newer and busy runs that aren't of the instance, and a newer expected one
+    _persist_run(store, "job", {"a": "2"}, state=State.running)
+    _persist_run(store, "job", {"a": "1", "b": "1"}, state=State.running)
+    _persist_run(store, "other", {"a": "1"}, state=State.running)
+    _schedule(store, Run(inst, expected=True))
+
+    assert store.get_newest_unexpected(inst, busy=busy) == later
+    # an older busy run of the instance is enough to get none
+    assert store.get_newest_unexpected(inst, busy={State.success}) is None
+
+
+def test_run_log_insert_is_committed(tmp_path: Path) -> None:
+    SqliteDB.create(tmp_path / "apsis.db")
+    SqliteDB.open(tmp_path / "apsis.db").run_log_db.insert("r1", ora.now(), "started")
+
+    with sqlite3.connect(tmp_path / "apsis.db") as conn:
+        assert conn.execute("SELECT message FROM run_history").fetchall() == [("started",)]
+
+
 def test_upsert_durability(tmp_path):
     SqliteDB.create(path=tmp_path / "apsis.db")
     db = SqliteDB.open(tmp_path / "apsis.db")
@@ -511,7 +541,7 @@ def test_upsert_durability(tmp_path):
     )
 
 
-def test_get_briefs_ends_the_transaction_of_a_failed_write(tmp_path: Path) -> None:
+def test_get_ends_the_transaction_of_a_failed_write(tmp_path: Path) -> None:
     path = tmp_path / "apsis.db"
     SqliteDB.create(path)
     store = RunStore(SqliteDB.open(path, timeout=0.1), lookback=None)
@@ -524,7 +554,7 @@ def test_get_briefs_ends_the_transaction_of_a_failed_write(tmp_path: Path) -> No
     with pytest.raises(sqlite3.OperationalError):
         store.update(run, ora.now())
     other.execute("ROLLBACK")
-    store.get_briefs([run.run_id])
+    store.get(run.run_id)
 
     ((busy, _, _),) = other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
     assert not busy

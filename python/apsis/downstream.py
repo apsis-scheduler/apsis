@@ -107,7 +107,9 @@ class LeftOut(NamedTuple):
     parent: Instance | None = None
 
 
-def get_left_out(nodes: Sequence[Node], choice: str) -> dict[Instance, LeftOut]:
+def get_left_out(
+    nodes: Sequence[Node], choice: str, excluded: Set[Instance] = frozenset()
+) -> dict[Instance, LeftOut]:
     """Returns the downstream instances that a `choice` rerun of `nodes[0]` leaves out."""
     # the root is always rerun
     root, *downstream = nodes
@@ -126,6 +128,8 @@ def get_left_out(nodes: Sequence[Node], choice: str) -> dict[Instance, LeftOut]:
     def get_reason(node: Node) -> str | None:
         if node.in_flight:
             return "in-flight"
+        if node.inst in excluded:
+            return "excluded"
         if node.rerun == "never":
             return "never"
         if node.state == State.success and (
@@ -171,6 +175,24 @@ def get_creation_order(nodes: Sequence[Node]) -> list[Node]:
         order += (nodes[i] for i in ready)
         sorter.done(*ready)
     return order
+
+
+@dataclass
+class Batch:
+    """The runs a rerun batch created."""
+
+    batch_id: str | None = None
+    # in creation order
+    run_ids: list[str] = field(default_factory=list)
+    # instances left alone though they were named or about to be rerun
+    changed: list[Instance] = field(default_factory=list)
+
+    def to_jso(self) -> dict:
+        return {
+            "id": self.batch_id,
+            "run_ids": self.run_ids,
+            "changed": [_instance_to_jso(i) for i in self.changed],
+        }
 
 
 @dataclass

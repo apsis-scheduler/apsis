@@ -1,5 +1,6 @@
 import asyncio
 from collections import defaultdict, namedtuple
+from collections.abc import Set
 from dataclasses import dataclass
 import functools
 import itertools
@@ -801,6 +802,11 @@ class RunStore:
         max_rowid = None if cursor is None else run_number(cursor)
         return self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit)
 
+    def get_newest_unexpected(self, inst: Instance, *, busy: Set[State]) -> Run | None:
+        """Returns the newest run of `inst` that isn't expected, unless one of those is `busy`."""
+        run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args, busy=busy)
+        return None if run_id is None else self.get(run_id)[1]
+
     def query_page(
         self,
         *,
@@ -881,6 +887,11 @@ class RunStore:
             ]
 
         yield from self.__summary_db.query(min_timestamp=self.__min_timestamp())
+
+    def batch_summaries(self) -> Iterator[list[str]]:
+        """Yields pages of summary messages of rerun batch runs in the lookback window."""
+        # expected runs are never in a batch
+        return self.__summary_db.query(min_timestamp=self.__min_timestamp(), rerun_batches=True)
 
     def expected_summaries(self, job_ids: frozenset[str]) -> list[str]:
         """
