@@ -55,7 +55,7 @@ div
 </template>
 
 <script>
-import { without } from 'lodash'
+import { isEqual, without } from 'lodash'
 
 import * as api from '@/api'
 import ConfirmationModal from '@/components/ConfirmationModal'
@@ -206,7 +206,11 @@ export default {
       const page = this.page
       window.clearTimeout(this.timer)
       await this.request(api.getRerunBatchUrl(this.batch_id), {},
-        batch => { this.batch = Object.freeze(batch) },
+        batch => {
+          // most reads bring nothing new, and drawing hundreds of rows again is slow
+          if (!isEqual(batch, this.batch))
+            this.batch = Object.freeze(batch)
+        },
         () => { this.batch = undefined })
       if (page === this.page && this.unfinished) {
         // another read may have set one meanwhile

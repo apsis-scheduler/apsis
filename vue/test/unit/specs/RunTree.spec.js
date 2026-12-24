@@ -1,6 +1,11 @@
 import Vue from 'vue'
 import RunTree from '@/components/RunTree'
 
+jest.useFakeTimers()
+
+// jsdom's own frames don't follow the fake timers
+window.requestAnimationFrame = callback => window.setTimeout(callback, 16)
+
 function row(key, parent, job_id = 'test/' + key) {
   return {key, parent, job_id}
 }
@@ -43,6 +48,17 @@ function shown(vm) {
 
 const keys = vm => shown(vm).map(([key]) => key)
 
+// draws the rows expand all held back
+async function drawRest() {
+  jest.runAllTimers()
+  await Vue.nextTick()
+}
+
+// a tree of one row with `count` rows under one under it, so that it starts closed
+const deepRows = count => [
+  row('a'), row('b', 'a'), ...Array.from({length: count}, (_, i) => row('x' + i, 'b')),
+]
+
 function button(vm, label) {
   return Array.from(vm.$el.querySelectorAll('button'))
     .find(b => b.getAttribute('aria-label') === label || b.textContent.trim() === label)
@@ -75,15 +91,54 @@ describe('RunTree', () => {
   })
 
   test('many rows start closed below the top level, and all open or close together', async () => {
-    const leaves = Array.from({length: 49}, (_, i) => row('x' + i, 'b'))
-    const vm = mount([row('a'), row('b', 'a'), ...leaves])
+    const vm = mount(deepRows(49))
     expect(shown(vm)).toEqual([['a', 0, '50 below']])
     await click(vm, 'Expand test/a')
     expect(shown(vm)).toEqual([['a', 0, ''], ['b', 1, '49 below']])
     await click(vm, 'Expand All')
+    await drawRest()
     expect(keys(vm).length).toBe(51)
     await click(vm, 'Collapse All')
     expect(keys(vm)).toEqual(['a'])
+  })
+
+  test('expand all shows the first rows at once and the rest after', async () => {
+    const vm = mount(deepRows(100))
+    await click(vm, 'Expand All')
+    expect(keys(vm)).toEqual(['a', 'b', ...Array.from({length: 48}, (_, i) => 'x' + i)])
+    await drawRest()
+    expect(keys(vm).length).toBe(102)
+
+    // rows already drawn are not taken out and put back
+    const last = vm.$el.querySelector('li:last-child')
+    await click(vm, 'Expand All')
+    expect(vm.$el.querySelector('li:last-child')).toBe(last)
+    expect(keys(vm).length).toBe(102)
+  })
+
+  for (const [how, interrupt, expected] of [
+    ['the rows are replaced', async vm => { vm.rows = deepRows(80); await Vue.nextTick() }, 82],
+    ['a filter is typed', vm => filter(vm, 'x9'), 13],
+    ['Collapse All is pressed', vm => click(vm, 'Collapse All'), 1],
+  ])
+    test(`the tree is right if ${how} while the rest of expand all waits`, async () => {
+      const vm = mount(deepRows(100))
+      await click(vm, 'Expand All')
+      expect(keys(vm).length).toBe(50)
+      await interrupt(vm)
+      await drawRest()
+      expect(keys(vm).length).toBe(expected)
+    })
+
+  test('a tree destroyed while the rest of expand all waits draws no more', async () => {
+    const error = jest.spyOn(console, 'error')
+    const vm = mount(deepRows(100))
+    await click(vm, 'Expand All')
+    vm.$destroy()
+    await drawRest()
+    expect(keys(vm).length).toBe(50)
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
   })
 
   test('rows opened or closed one at a time stay that way when the rows are replaced', async () => {

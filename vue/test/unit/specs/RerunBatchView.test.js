@@ -178,6 +178,20 @@ describe('rerun batch page', () => {
     expect(urls()).toEqual([])
   })
 
+  test('a read that brings nothing new does not draw the tree again', async () => {
+    await respond(batch(WAITING))
+    const tree = find('.tree').__vue__
+    const rows = tree.rows
+    await advance(3000)
+    await respond(batch(WAITING))
+    expect(tree.rows).toBe(rows)
+
+    // only a field the page does not count by differs
+    await advance(3000)
+    await respond(batch([WAITING[0], {...WAITING[1], args: {date: '2026-12-06'}}]))
+    expect(all('li .job').map(text)[1]).toBe('options/build(date=2026-12-06)')
+  })
+
   test('a failed read shows an error, keeps the last data and reads again', async () => {
     // also before there's any data
     await respond(failed(502))

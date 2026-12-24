@@ -11,7 +11,7 @@ div.tree
   div.none(v-if="filtering && items.length === 0") No jobs match.
   ul
     li(
-      v-for="item in items"
+      v-for="item in items.slice(0, limit)"
       :key="item.row.key"
       :style="{ paddingLeft: item.depth * 24 + 'px' }"
     )
@@ -37,6 +37,8 @@ import { matchKeywords } from '@/runs'
 
 // with more rows than this, rows start closed below the top level
 const OPEN_ROWS_LIMIT = 50
+// rows drawn ahead of the rest on expand all
+const FIRST_ROWS = 50
 
 export default {
   name: 'RunTree',
@@ -57,6 +59,8 @@ export default {
     const folded = this.rows.filter(row => openByDefault && row.folded)
     return {
       filter: '',
+      // most rows to draw for now
+      limit: Infinity,
       openByDefault,
       // keys of the rows opened or closed one at a time
       toggled: fromPairs(folded.map(row => [row.key, true])),
@@ -112,8 +116,12 @@ export default {
 
     // opens or closes every row
     setAll(open) {
+      // draws as many rows as show now, so that the page doesn't shrink, then the rest
+      this.limit = Math.max(FIRST_ROWS, this.items.length)
       this.openByDefault = open
       this.toggled = {}
+      // the timeout runs once the frame with the first rows is on screen
+      window.requestAnimationFrame(() => window.setTimeout(() => { this.limit = Infinity }))
     },
   },
 }
