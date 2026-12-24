@@ -590,7 +590,8 @@ class Apsis:
         """
         by = "override" if user is None else user
         if run.state == State.scheduled:
-            self.scheduled.unschedule(run)
+            if not self.scheduled.unschedule(run):
+                raise RunError(f"can't start {run.run_id}, it isn't on the schedule")
             self.run_log.info(run, f"scheduled run started by {by}")
             self._wait(run)
 
@@ -857,15 +858,16 @@ class Apsis:
             included = [n for n in downstream if n.inst not in left_out]
             # the root goes first even if it depends on itself
             order = ([root] if rerun_root else []) + get_creation_order(included)
-            # taken before yielding since an expected run may start while creating
-            judged = {n.inst: n.newest_unexpected.run_id for n in included}
+            # an expected run may start while creating, which mustn't change how nodes are judged
+            for node in included:
+                node.runs = [r for r in node.runs if not r.expected]
 
             # named but left out or not in the tree
             batch = Batch(changed=sorted((include or set()) - {n.inst for n in order}))
             # a task of its own, which carries on if the caller is cancelled
             task = self.__batch_tasks.add(
                 f"rerun batch of {run.run_id} {id(batch)}",
-                self.__create_batch(batch, run, choice, root, order, judged, user, changes),
+                self.__create_batch(batch, run, choice, tree.nodes, order, user, changes),
             )
         except BaseException:
             self.__batch_roots.discard(run.inst)
@@ -883,21 +885,27 @@ class Apsis:
         batch: Batch,
         run: Run,
         choice: str,
-        root: Node,
+        nodes: Sequence[Node],
         order: Sequence[Node],
-        judged: Mapping[Instance, str],
         user: str | None,
         changes: dict | None,
     ) -> RunError | None:
         """Creates the runs of `batch` for the nodes in `order`, or returns why it won't."""
+        root = nodes[0]
         # a refusal is returned since the task group logs what a task raises
         if (not order or order[0] is not root) and (refusal := self.__get_refusal(run)):
             return refusal
         created = {}
+        # empty until an instance is left alone
+        left_out = {}
         try:
             for node in order:
                 # don't stall the scheduler on a large batch
                 await asyncio.sleep(0)
+                if node.inst in left_out:
+                    # it needs a parent that was left alone
+                    batch.changed.append(node.inst)
+                    continue
                 if node is root:
                     # don't await between this check and creating the run
                     if refusal := self.__get_refusal(run):
@@ -912,8 +920,10 @@ class Apsis:
                         prior, busy = None, []
                     # leave alone an instance with an unfinished run or whose newest run isn't
                     # the one in the tree, not counting expected runs
-                    if busy or prior is None or prior.run_id != judged[node.inst]:
+                    if busy or prior is None or prior.run_id != node.newest_unexpected.run_id:
                         batch.changed.append(node.inst)
+                        # named exclusions can't affect order, so what's changed is enough
+                        left_out = get_left_out(nodes, choice, set(batch.changed))
                         continue
 
                 meta = {"rerun_batch": {"id": batch.batch_id}} if batch.run_ids else {}

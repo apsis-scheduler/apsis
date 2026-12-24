@@ -84,9 +84,11 @@ response = {
 - `run_ids` are the batch's runs in the order they were created.  The first one
   is in `runs` and `show_run_id`, and its number is the number in `id`.
 - `changed` lists instances that were left alone, which are those in `include`
-  that weren't rerun and those that, when their turn came, had an unfinished run
-  or a newest run other than the one in the tree.  A run the scheduler has only
-  scheduled doesn't count here.
+  that weren't rerun and those that, when their turn came, had an unfinished run,
+  a newest run other than the one in the tree, or a stored run that can't be
+  read.  A run the scheduler has only scheduled doesn't count here.  An instance
+  below one left alone at its turn is listed too if it then needs a parent that
+  isn't being rerun, as `needs-parent` below.
 - With `downstream`, it is a 400 if RUN-ID or any other run of its instance is
   unfinished, however old the run or whenever it is scheduled, whether
   `rerun_root` is true or false.  A run the scheduler has only scheduled doesn't

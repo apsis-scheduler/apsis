@@ -232,9 +232,11 @@ batch, and with `--cancel` skips its runs that are still scheduled or waiting.
 No choice reruns an instance of a `never` job or one with a run in flight.  An
 instance is also left out if a parent it needs isn't being rerun.  A succeeded
 instance needs every parent of it downstream of RUN-ID, and other instances need
-those that finished without success.  Apsis refuses the whole rerun while RUN-ID
-or any other run of its instance is unfinished, not counting other runs that the
-scheduler has only scheduled.
+those that finished without success.  An instance that gets a run in flight or a
+new run while the batch is being created is left alone, as are the instances
+below it that need it by the same rule.  Apsis refuses the whole rerun while
+RUN-ID or any other run of its instance is unfinished, not counting other runs
+that the scheduler has only scheduled.
 
 
 .. _binding:

@@ -39,17 +39,47 @@ def _chain(b_program: dict = NO_OP, c_upstream: str = "b") -> InMemoryJobs:
     )
 
 
-async def _make_apsis(tmp_path: Path) -> tuple[Apsis, SqliteDB, list[Run]]:
+async def _make_apsis(
+    tmp_path: Path, lookback: float | None = None
+) -> tuple[Apsis, SqliteDB, list[Run]]:
     """Returns an apsis with skipped runs of a, b and c."""
     db_path = tmp_path / "apsis.db"
     SqliteDB.create(db_path)
     db = SqliteDB.open(db_path)
-    cfg = check({"job_dir": str(tmp_path), "database": str(db_path)}, tmp_path)
+    cfg = check(
+        {"job_dir": str(tmp_path), "database": str(db_path), "runs": {"lookback": lookback}},
+        tmp_path,
+    )
     apsis = Apsis(cfg, _chain(), db)
     runs = [await apsis.schedule(None, Instance(j, {})) for j in "abc"]
     for run in runs:
         await apsis.skip(run)
     return apsis, db, runs
+
+
+async def _make_succeeded(
+    tmp_path: Path, upstream: dict[str, str], failed: str = ""
+) -> tuple[Apsis, dict[str, Run]]:
+    """Returns runs of a and of jobs depending on `upstream`, succeeded unless in `failed`."""
+    apsis, db, _ = await _make_apsis(tmp_path)
+    conds = {"a": [{"type": "const", "value": False}]} | {
+        j: [{"type": "dependency", "job_id": u} for u in ups] for j, ups in upstream.items()
+    }
+    jobs = [jso_to_job({"program": dict(NO_OP), "condition": c}, j) for j, c in conds.items()]
+    apsis.jobs = Jobs(InMemoryJobs(jobs), db.job_db)
+    runs = {j: await apsis.schedule(None, Instance(j, {})) for j in conds}
+    # downstream first, so none is skipped for its upstream
+    for job_id, run in reversed(runs.items()):
+        await apsis.skip(run)
+        if job_id not in failed:
+            await apsis.mark(run, State.success)
+    return apsis, runs
+
+
+async def _leave_unfinished(apsis: Apsis, run: Run) -> None:
+    """Leaves an unfinished run of the instance of `run` behind a newer finished one."""
+    await apsis.rerun(run, time=ora.now() + 3600)
+    await apsis.skip(await apsis.rerun(run))
 
 
 def _job_runs(apsis: Apsis, job_id: str) -> set[str]:
@@ -71,7 +101,7 @@ async def _loop_steps(count: int) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["rerun", "finished", "archived"])
 async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> None:
-    apsis, db, (a, b, _) = await _make_apsis(tmp_path)
+    apsis, db, (a, b, c) = await _make_apsis(tmp_path)
 
     async def change_b() -> set[str]:
         """Changes the runs of b and returns the ones there should be."""
@@ -87,11 +117,12 @@ async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> N
 
     b_runs, batch = await asyncio.gather(change_b(), apsis.rerun_batch(a, "not-succeeded"))
 
-    new_a, new_c = batch.run_ids
-    assert batch.changed == [Instance("b", {})]
+    (new_a,) = batch.run_ids
+    assert batch.changed == [Instance("b", {}), Instance("c", {})]
     assert _job_runs(apsis, "b") == b_runs
-    assert apsis.run_store.get(new_c)[1].conds == [Dependency("b")]
-    assert "not rerunning b(), it can't be rerun now" in run_log(apsis, new_a)
+    # c didn't succeed and nor did b, so it needs b
+    assert _job_runs(apsis, "c") == {c.run_id}
+    assert "not rerunning c(), it can't be rerun now" in run_log(apsis, new_a)
     await apsis.shut_down()
 
 
@@ -262,6 +293,78 @@ async def test_dependent_with_an_older_unfinished_run_is_left_alone(tmp_path: Pa
     assert batch.changed == [Instance("b", {})]
     unfinished = apsis.run_store.query(job_id="b", state=State.waiting)[1]
     assert [r.run_id for r in unfinished] == first.run_ids[:1]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rerun_root, rerun", [(True, "af"), (False, "f")])
+async def test_instances_below_one_left_alone(tmp_path: Path, rerun_root: bool, rerun: str) -> None:
+    upstream = {"b": "a", "c": "b", "d": "c", "e": "d", "f": "a"}
+    apsis, runs = await _make_succeeded(tmp_path, upstream)
+    # the tree doesn't see b as in flight
+    await _leave_unfinished(apsis, runs["b"])
+
+    batch = await apsis.rerun_batch(runs["a"], "everything", rerun_root=rerun_root)
+
+    assert [apsis.run_store.get(r)[1].inst.job_id for r in batch.run_ids] == list(rerun)
+    assert batch.changed == [Instance(j, {}) for j in "bcde"]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed, rerun, left",
+    [
+        # d succeeded, so it needs b and e
+        ("", "ae", "bd"),
+        # d didn't succeed and b did, so d doesn't need b
+        ("de", "aed", "b"),
+    ],
+)
+async def test_instance_with_one_parent_left_alone(
+    tmp_path: Path, failed: str, rerun: str, left: str
+) -> None:
+    apsis, runs = await _make_succeeded(tmp_path, {"b": "a", "e": "a", "d": "be"}, failed)
+    await _leave_unfinished(apsis, runs["b"])
+
+    batch = await apsis.rerun_batch(runs["a"], "everything")
+
+    new = {apsis.run_store.get(r)[1].inst.job_id: r for r in batch.run_ids}
+    assert list(new) == list(rerun)
+    assert batch.changed == [Instance(j, {}) for j in left]
+    if "d" in new:
+        conds = apsis.run_store.get(new["d"])[1].conds
+        assert conds == [Dependency("b"), PinnedDependency("e", {}, run_id=new["e"])]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_created_instance_whose_expected_run_starts(tmp_path: Path) -> None:
+    apsis, runs = await _make_succeeded(tmp_path, {"b": "a", "c": "b", "d": "a"})
+    expected = await apsis.schedule(ora.now() + 3600, Instance("b", {}), expected=True)
+
+    async def change() -> None:
+        """Starts the expected run of b and leaves d to be left alone."""
+        # the batch yields after creating its run of b
+        await _first_message(apsis, "b")
+        await apsis.start(expected)
+        await _leave_unfinished(apsis, runs["d"])
+
+    _, batch = await asyncio.gather(change(), apsis.rerun_batch(runs["a"], "everything"))
+
+    assert [apsis.run_store.get(r)[1].inst.job_id for r in batch.run_ids] == ["a", "b", "c"]
+    assert batch.changed == [Instance("d", {})]
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_unfinished_run_older_than_the_lookback_refuses(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path, lookback=0.01)
+    older = await apsis.rerun(a, time=ora.now() + 3600)
+    await asyncio.sleep(0.02)
+
+    with pytest.raises(RunError, match=f"has a run in flight, {older.run_id}$"):
+        await apsis.rerun_batch(a, "not-succeeded")
     await apsis.shut_down()
 
 

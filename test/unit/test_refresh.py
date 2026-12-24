@@ -142,7 +142,8 @@ async def test_reload_keeps_runs_it_cant_refresh(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_skip_run_off_the_schedule(tmp_path: Path) -> None:
+@pytest.mark.parametrize("op", ["skip", "start"])
+async def test_run_off_the_schedule(tmp_path: Path, op: str) -> None:
     apsis, db = await make_apsis(tmp_path)
     run = await apsis.schedule(ora.now() + 3600, Instance("job", {}))
     # a copy read before the run started still says it's scheduled
@@ -150,7 +151,7 @@ async def test_skip_run_off_the_schedule(tmp_path: Path) -> None:
     await apsis.start(run)
 
     with pytest.raises(RunError, match="isn't on the schedule"):
-        await apsis.skip(stale)
+        await getattr(apsis, op)(stale)
 
     assert db.run_db.get(run.run_id).state == State.waiting
     await apsis.shut_down()
