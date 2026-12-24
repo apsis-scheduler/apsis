@@ -48,4 +48,4 @@ def test_brief_with_bad_conditions(conds: str) -> None:
     brief = RunBrief("r1", Instance("a", {}), now(), {}, State.success, {}, conds)
 
     with pytest.raises(SchemaError, match="bad condition of r1"):
-        _ = brief.conds
+        _ = brief.upstream

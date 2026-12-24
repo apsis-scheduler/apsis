@@ -913,14 +913,13 @@ class Apsis:
                     prior = run
                 else:
                     try:
-                        prior = self.run_store.get_newest_unexpected(node.inst)
-                        busy = self.__get_busy(node.inst)
+                        prior = self.run_store.get_newest_unexpected(node.inst, busy=BUSY_STATES)
                     except (LookupError, SchemaError):
                         # a stored run that can't be read
-                        prior, busy = None, []
+                        prior = None
                     # leave alone an instance with an unfinished run or whose newest run isn't
                     # the one in the tree, not counting expected runs
-                    if busy or prior is None or prior.run_id != node.newest_unexpected.run_id:
+                    if prior is None or prior.run_id != node.newest_unexpected.run_id:
                         batch.changed.append(node.inst)
                         # named exclusions can't affect order, so what's changed is enough
                         left_out = get_left_out(nodes, choice, set(batch.changed))

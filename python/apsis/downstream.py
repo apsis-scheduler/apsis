@@ -229,9 +229,14 @@ def _window_time(run: TreeRun) -> Time:
 
 def _get_upstream(runs: Iterable[TreeRun]) -> set[Instance]:
     """Returns the instances that the bound dependencies of `runs` name."""
-    return {
-        Instance(c.job_id, c.args) for r in runs for c in r.conds or () if isinstance(c, Dependency)
-    }
+    upstream = set()
+    for run in runs:
+        if isinstance(run, RunBrief):
+            upstream |= run.upstream
+        else:
+            conds = run.conds or ()
+            upstream.update(Instance(c.job_id, c.args) for c in conds if isinstance(c, Dependency))
+    return upstream
 
 
 def get_lookups(

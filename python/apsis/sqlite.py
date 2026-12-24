@@ -273,6 +273,12 @@ def canonical_args_json(args) -> str:
     )
 
 
+def _args_path(param: str) -> str:
+    """Returns the JSON path of `param` in run args."""
+    # escape key for json path to handle dots, quotes, etc
+    return '$."' + param.replace('"', '\\"') + '"'
+
+
 TBL_RUNS = sa.Table(
     "runs",
     METADATA,
@@ -320,25 +326,22 @@ sa.Index("idx_runs_schedule", sa.func.json_extract(TBL_RUNS.c.times, "$.schedule
 # indexes that run window queries name with INDEXED BY
 WINDOW_INDEXES = frozenset({"idx_runs_schedule", "idx_runs_job_args"})
 
-TBL_RUNS_SELECT = sa.select(
-    [
-        TBL_RUNS.columns[n]
-        for n in (
-            "rowid",
-            "run_id",
-            "timestamp",
-            "job_id",
-            "args",
-            "state",
-            "program",
-            "conds",
-            "actions",
-            "times",
-            "meta",
-            "run_state",
-        )
-    ]
+# columns that make up a run, in the order they're decoded
+RUN_COLUMNS = (
+    "rowid",
+    "run_id",
+    "timestamp",
+    "job_id",
+    "args",
+    "state",
+    "program",
+    "conds",
+    "actions",
+    "times",
+    "meta",
+    "run_state",
 )
+TBL_RUNS_SELECT = sa.select([TBL_RUNS.columns[n] for n in RUN_COLUMNS])
 
 
 class RunDB:
@@ -400,9 +403,7 @@ class RunDB:
         elif with_args is not None:
             with_args = {str(k): str(v) for k, v in with_args.items()}
             for k, v in with_args.items():
-                # escape key for JSON path to handle dots, quotes, etc
-                path = '$."' + k.replace('"', '\\"') + '"'
-                where.append(sa.func.json_extract(TBL_RUNS.c.args, path) == v)
+                where.append(sa.func.json_extract(TBL_RUNS.c.args, _args_path(k)) == v)
         if min_timestamp is not None:
             where.append(TBL_RUNS.c.timestamp >= dump_time(min_timestamp))
         # filter on schedule time from the times json, compared as iso strings
@@ -552,11 +553,13 @@ class RunDB:
         except ValueError:
             # match main: unknown/malformed IDs are just LookupError, not 500.
             raise LookupError(f"no run: {run_id}")
-        with self.__engine.begin() as conn:
-            run_or_none = list(self.__query_runs(conn, TBL_RUNS.c.rowid == rowid))
-            if len(run_or_none) == 0:
-                raise LookupError(f"no run: {run_id}")
-            (run,) = run_or_none
+        # sql instead of sqlalchemy for performance
+        rows = self.__connection.connection.execute(
+            f"SELECT {', '.join(RUN_COLUMNS)} FROM runs WHERE rowid = ?", (rowid,)
+        ).fetchall()
+        if len(rows) == 0:
+            raise LookupError(f"no run: {run_id}")
+        (run,) = self.__decode_rows(rows)
         return run
 
     def query(
@@ -682,14 +685,17 @@ class RunDB:
             "job_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?", (job_id, max_rowid, limit)
         )
 
-    def get_newest_run_id(self, job_id: str, args: dict[str, str]) -> str | None:
-        """Returns the ID of the newest run of `job_id` with exactly `args`, or none."""
-        # one seek in idx_runs_job_args
-        row = self.__connection.connection.execute(
-            "SELECT run_id FROM runs WHERE job_id = ? AND args = ? ORDER BY rowid DESC LIMIT 1",
-            (job_id, canonical_args_json(args)),
-        ).fetchone()
-        return None if row is None else row[0]
+    def get_newest_run_id(
+        self, job_id: str, args: dict[str, str], *, busy: Iterable[State]
+    ) -> str | None:
+        """Returns the newest run ID of `job_id` with exactly `args`, unless one is `busy`."""
+        # one read of the instance's runs through idx_runs_job_args
+        ((rowid, is_busy),) = self.__connection.connection.execute(
+            "SELECT max(rowid), max(state IN (SELECT value FROM json_each(?))) FROM runs"
+            " WHERE job_id = ? AND args = ?",
+            (json.dumps([s.name for s in busy]), job_id, canonical_args_json(args)),
+        ).fetchall()
+        return None if rowid is None or is_busy else _make_run_id(rowid)
 
     def query_run_ids(
         self,
@@ -700,11 +706,19 @@ class RunDB:
         limit: int,
     ) -> list[str]:
         """Returns up to `limit` IDs of `job_id` runs that `query` would match, from the index."""
-        expr = self.__build_where(job_id=job_id, args=args, with_args=with_args)
-        where = expr.compile(self.__engine)
+        # sql instead of sqlalchemy for performance
+        where, params = ["job_id = ?"], [job_id]
+        if args is not None:
+            where.append("args = ?")
+            params.append(canonical_args_json(args))
+        else:
+            for k, v in (with_args or {}).items():
+                where.append("json_extract(args, ?) = ?")
+                params += (_args_path(k), v)
         rows = self.__connection.connection.execute(
-            f"SELECT rowid FROM runs INDEXED BY idx_runs_job_args WHERE {where} LIMIT ?",
-            (*(where.params[n] for n in where.positiontup), limit),
+            "SELECT rowid FROM runs INDEXED BY idx_runs_job_args"
+            f" WHERE {' AND '.join(where)} LIMIT ?",
+            (*params, limit),
         ).fetchall()
         return [_make_run_id(rowid) for (rowid,) in rows]
 

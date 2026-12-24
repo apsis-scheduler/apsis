@@ -1,5 +1,6 @@
 import asyncio
 from collections import defaultdict, namedtuple
+from collections.abc import Set
 from dataclasses import dataclass
 import functools
 import itertools
@@ -63,11 +64,14 @@ class Instance:
     __slots__ = (
         "job_id",
         "args",
+        "_hash",
     )
 
     def __init__(self, job_id, args):
         self.job_id = job_id
         self.args = dict(sorted((str(k), str(v)) for k, v in args.items()))
+        # worked out once since a downstream tree hashes instances many times
+        self._hash = hash(job_id) ^ hash(tuple(self.args.items()))
 
     def __repr__(self):
         return format_ctor(self, self.job_id, self.args)
@@ -78,7 +82,7 @@ class Instance:
         )
 
     def __hash__(self):
-        return hash(self.job_id) ^ hash(tuple(sorted(self.args.items())))
+        return self._hash
 
     def __eq__(self, other):
         return (
@@ -333,22 +337,29 @@ class RunBrief:
     # expected runs aren't stored
     expected = False
 
-    @functools.cached_property
-    def conds(self) -> list:
-        """The job and args of each of the run's dependencies, parsed only if asked for."""
-        # the conditions import this module
-        from .cond.base import Condition
-        from .cond.dependency import Dependency
-
+    @property
+    def upstream(self) -> frozenset[Instance]:
+        """The instances that the run's dependencies name."""
         try:
-            return [
-                Dependency(c["job_id"], c.get("args", {}))
-                for c in ujson.loads(self.conds_json or "[]")
-                if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
-            ]
+            return _parse_upstream(self.conds_json or "[]")
         except LookupError as exc:
             # an unknown type or a missing key
             raise SchemaError(f"bad condition of {self.run_id}: {exc!r}") from exc
+
+
+# runs of one instance mostly have the same conditions
+@functools.lru_cache(maxsize=4096)
+def _parse_upstream(conds_json: str) -> frozenset[Instance]:
+    """Returns the instances that the dependencies in stored conditions name."""
+    # the conditions import this module
+    from .cond.base import Condition
+    from .cond.dependency import Dependency
+
+    return frozenset(
+        Instance(c["job_id"], c.get("args", {}))
+        for c in ujson.loads(conds_json)
+        if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
+    )
 
 
 def validate_args(run, params):
@@ -791,9 +802,9 @@ class RunStore:
         max_rowid = None if cursor is None else run_number(cursor)
         return self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit)
 
-    def get_newest_unexpected(self, inst: Instance) -> Run | None:
-        """Returns the newest run of `inst` that isn't expected, or none."""
-        run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args)
+    def get_newest_unexpected(self, inst: Instance, *, busy: Set[State]) -> Run | None:
+        """Returns the newest run of `inst` that isn't expected, unless one of those is `busy`."""
+        run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args, busy=busy)
         return None if run_id is None else self.get(run_id)[1]
 
     def query_page(

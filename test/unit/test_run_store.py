@@ -482,20 +482,23 @@ def test_summaries_persisted_transition(tmp_path, monkeypatch):
 def test_newest_unexpected_run_of_an_instance(tmp_path: Path) -> None:
     store = _make_store(tmp_path)
     inst = Instance("job", {"a": "1"})
+    busy = {State.running}
     _schedule(store, Run(inst, expected=True))
-    assert store.get_newest_unexpected(inst) is None
+    assert store.get_newest_unexpected(inst, busy=busy) is None
 
     _persist_run(store, "job", {"a": "1"})
     # like one a person scheduled for later
     later = Run(inst)
     _schedule(store, later)
-    # newer runs that aren't of the instance, and a newer expected one
-    _persist_run(store, "job", {"a": "2"})
-    _persist_run(store, "job", {"a": "1", "b": "1"})
-    _persist_run(store, "other", {"a": "1"})
+    # newer and busy runs that aren't of the instance, and a newer expected one
+    _persist_run(store, "job", {"a": "2"}, state=State.running)
+    _persist_run(store, "job", {"a": "1", "b": "1"}, state=State.running)
+    _persist_run(store, "other", {"a": "1"}, state=State.running)
     _schedule(store, Run(inst, expected=True))
 
-    assert store.get_newest_unexpected(inst) == later
+    assert store.get_newest_unexpected(inst, busy=busy) == later
+    # an older busy run of the instance is enough to get none
+    assert store.get_newest_unexpected(inst, busy={State.success}) is None
 
 
 def test_run_log_insert_is_committed(tmp_path: Path) -> None:

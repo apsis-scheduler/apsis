@@ -633,7 +633,7 @@ async def test_brief_has_the_fields_of_the_run(tmp_path: Path) -> None:
         assert getattr(brief, name) == getattr(child, name)
     assert brief.times == {"schedule": child.times["schedule"]}
     assert brief.meta == {"state_reason": "boom"}
-    assert [(c.job_id, c.args) for c in brief.conds] == [("root", child.inst.args)]
+    assert brief.upstream == {Instance("root", child.inst.args)}
 
 
 @pytest.mark.asyncio

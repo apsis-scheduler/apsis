@@ -499,3 +499,19 @@ def test_job_ids(tmp_path):
     conn.set_progress_handler(None, 0)
     # a seek per job takes fewer vm steps than there are runs
     assert len(steps) < 300
+
+
+def test_query_run_ids_matches_query(tmp_path):
+    run_db = _setup(tmp_path)
+    args = {'a."b': "1", "c": "2"}
+    run = _make_run(run_db, "job/a", args)
+    other = _make_run(run_db, "job/a", args | {"d": "3"})
+    _make_run(run_db, "job/a", args | {'a."b': "4"})
+    _make_run(run_db, "job/b", args)
+
+    exact = run_db.query_run_ids(job_id="job/a", args=args, limit=10)
+    partial = run_db.query_run_ids(job_id="job/a", with_args={'a."b': "1"}, limit=10)
+
+    assert exact == [run.run_id]
+    assert sorted(partial) == [run.run_id, other.run_id]
+    assert len(run_db.query_run_ids(job_id="job/a", with_args={}, limit=2)) == 2
