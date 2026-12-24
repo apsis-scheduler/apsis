@@ -482,8 +482,9 @@ class Client:
         async with get_ws_msgs(url) as msgs:
             yield (ujson.loads(m) async for m in msgs)
 
-    def rerun(self, run_id):
-        (run,) = self.__post("/api/v1/runs", run_id, "rerun", data={})["runs"].values()
+    def rerun(self, run_id: str, *, changes: dict[str, str] | None = None) -> dict:
+        data = nkey("changes", changes)
+        (run,) = self.__post("/api/v1/runs", run_id, "rerun", data=data)["runs"].values()
         return run
 
     def rerun_batch(
@@ -493,6 +494,7 @@ class Client:
         *,
         include: list[dict] | None = None,
         rerun_root: bool = True,
+        changes: dict[str, str] | None = None,
     ) -> dict:
         """
         Reruns `run_id` and its downstream instances as one rerun batch.
@@ -500,9 +502,11 @@ class Client:
         :param include:
           The only downstream instances that may be rerun, each with `job_id`
           and `args`, or `None` for all.
+        :param changes:
+          What to change on `run_id` only, such as `env`.
         """
         data = {"downstream": choice, "rerun_root": rerun_root}
-        data |= nkey("include", include)
+        data |= nkey("include", include) | nkey("changes", changes)
         return self.__post("/api/v1/runs", run_id, "rerun", data=data)
 
     def get_rerun_batch(self, batch_id: str) -> dict:

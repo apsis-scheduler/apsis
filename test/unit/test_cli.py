@@ -1,6 +1,13 @@
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
+import rich.console
+import rich.prompt
 
 import apsis.cli
+import apsis.cmdline
+import apsis.service.client
 from apsis.downstream import Node, Tree
 from apsis.runs import Instance, Run
 from apsis.service.client import Client
@@ -32,6 +39,23 @@ def test_runs_rejects_limit_below_one(monkeypatch, capsys, limit):
             ["r1", "--downstream", "always", "--dry-run", "--downstream-only"],
             "--dry-run can't be used with --yes or --downstream-only",
         ),
+        (
+            ["r1", "--downstream", "always", "--dry-run", "--env", "new"],
+            "--env can't be used with --dry-run",
+        ),
+        (
+            ["r1", "--downstream", "always", "--downstream-only", "--yes", "--env", "new"],
+            "--env can't be used with --dry-run or --downstream-only",
+        ),
+        (
+            ["r1", "--downstream", "always", "--dry-run", "--command", "x"],
+            "--command can't be used with --dry-run",
+        ),
+        (
+            ["r1", "--downstream", "always", "--downstream-only", "--yes", "--command", "x"],
+            "--command can't be used with --dry-run or --downstream-only",
+        ),
+        (["r1", "r2", "--command", "x"], "--command takes one RUN-ID"),
     ],
 )
 def test_rerun_downstream_refused(
@@ -99,3 +123,102 @@ def test_rerun_downstream_sends_shown_instances(
 
     assert sent == [[{"job_id": j, "args": {"date": "2026-01-02"}} for j in included]]
     assert summary in " ".join(capsys.readouterr().out.split())
+
+
+def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Answers requests for a run with nothing downstream and returns the bodies posted."""
+    sent = []
+    root = {"job_id": "build", "args": {}, "run_ids": ["r1"], "parents": []}
+    tree = {
+        "root": root | {"state": "success", "state_reason": None},
+        "instances": [],
+        "counts": {"not-succeeded": 0, "always": 0},
+        "truncated": False,
+    }
+    reply = {"runs": {"r2": {}}, "rerun_batch": {"id": "b2", "run_ids": ["r2"], "changed": []}}
+
+    def request(method: str, _url: str, **kw: Any) -> SimpleNamespace:
+        if method == "POST":
+            sent.append(kw["json"])
+        jso = tree if method == "GET" else reply
+        return SimpleNamespace(status_code=200, json=lambda: jso)
+
+    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(apsis.service.client.requests, "request", request)
+    return sent
+
+
+@pytest.mark.parametrize("flags", [[], ["--downstream", "always", "--yes"]])
+@pytest.mark.parametrize("change, value", [("env", "new"), ("command", "echo 'a b'")])
+def test_rerun_change(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], change: str, value: str
+) -> None:
+    sent = _fake_api(monkeypatch)
+    argv = ["apsis", "rerun", "r1", f"--{change}", value, "--format", "json", *flags]
+    monkeypatch.setattr("sys.argv", argv)
+    apsis.cli.main()
+    (body,) = sent
+    assert body["changes"] == {change: value}
+
+
+@pytest.mark.parametrize(
+    "options, described",
+    [
+        (["--env", "new[/]"], "on env new\\[/]"),
+        (["--command", "x"], "with its command edited"),
+    ],
+)
+def test_rerun_change_confirm(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], described: str
+) -> None:
+    sent = _fake_api(monkeypatch)
+    asked = []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda q, **_: asked.append(q))
+    argv = ["apsis", "rerun", "r1", "--downstream", "always", *options]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit):
+        apsis.cli.main()
+    assert asked == [f"rerun the run {described} and 0 downstream instances?"]
+    assert sent == []
+
+
+# a command with words that look like rich markup
+BRACKETS = "x '[/tmp/a]' 'a[b-z]*'"
+
+
+def _console() -> rich.console.Console:
+    return rich.console.Console(theme=apsis.cmdline.THEME, width=200)
+
+
+def test_print_run_log_brackets() -> None:
+    message = f"scheduled as rerun of r1 with command {BRACKETS!r}"
+    con = _console()
+
+    with con.capture() as capture:
+        log = [{"timestamp": "2026-01-01T00:00:00Z", "message": message}]
+        apsis.cmdline.print_run_log(log, con)
+
+    assert message in capture.get()
+
+
+@pytest.mark.parametrize(
+    "verbosity, shown",
+    [(0, f"procstar: {BRACKETS}"), (1, "['x', '[/tmp/a]', 'a[b-z]*']")],
+)
+def test_print_run_brackets(verbosity: int, shown: str) -> None:
+    run = {
+        "run_id": "r2",
+        "job_id": "job",
+        "args": {},
+        "program": {"type": "procstar", "argv": ["x", "[/tmp/a]", "a[b-z]*"], "str": BRACKETS},
+        "conds": [],
+        "state": "success",
+        "times": {"success": "2026-01-01T00:00:00Z"},
+    }
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_run(run, con, verbosity=verbosity, similar_runs=[])
+
+    assert shown in capture.get()
