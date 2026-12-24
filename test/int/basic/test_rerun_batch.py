@@ -449,6 +449,8 @@ def test_cancel_batch(tmp_path: Path) -> None:
             "user": "alice",
             "time": header["time"],
             "run_id": source,
+            "job_id": "source",
+            "args": ARGS,
             "choice": "always",
             "counts": {"running": 1, "waiting": 2},
         }
@@ -480,3 +482,17 @@ def test_cancel_batch(tmp_path: Path) -> None:
 
         go.touch()
         assert svc.wait_run(new_source)["state"] == "success"
+
+
+def test_list_batches() -> None:
+    svc = _service([_job("source")])
+    with svc, svc.http_client() as client:
+        source = _schedule(svc, "source")
+        svc.wait_run(source)
+        older, newer = (
+            svc.client.rerun_batch(source, "always")["rerun_batch"]["id"] for _ in range(2)
+        )
+
+        res = client.get("/api/v1/rerun_batches", params={"before": newer, "limit": 1}).json()
+
+        assert ([b["id"] for b in res["batches"]], res["more"]) == ([older], False)

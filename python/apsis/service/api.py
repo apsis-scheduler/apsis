@@ -60,6 +60,10 @@ PAGE_SIZE = 200
 # largest cursor sqlite can bind as a signed 64 bit int
 MAX_CURSOR = 2**63 - 1
 
+# rerun batches per page, if not asked for and at most
+BATCH_PAGE_SIZE = 50
+MAX_BATCH_PAGE_SIZE = 200
+
 
 def _pop_arg(args, name: str) -> str | None:
     """
@@ -603,6 +607,23 @@ async def run_mark(request, run_id, state):
         log.error("error", exc_info=True)
         raise
     return response_json({})
+
+
+@API.route("/rerun_batches", methods={"GET"})
+async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
+    args = request.args.copy()
+    try:
+        before = _pop_arg(args, "before")
+        if before is None:
+            raise ValueError("before is required")
+        limit = _pop_arg(args, "limit")
+        limit = BATCH_PAGE_SIZE if limit is None else int(limit)
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        batches = request.app.apsis.get_batches(before, min(limit, MAX_BATCH_PAGE_SIZE))
+    except ValueError as exc:
+        return error(str(exc), 400)
+    return response_json(batches)
 
 
 @API.route("/rerun_batches/<batch_id>", methods={"GET"})
