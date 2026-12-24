@@ -822,7 +822,8 @@ class Apsis:
             tree = await self.get_downstream_tree(run)
             root, *downstream = tree.nodes
             if root.in_flight:
-                busy = root.deciding_run
+                # the tree may not have all of the run
+                _, busy = self.run_store.get(root.deciding_run.run_id)
                 if in_batch := busy.meta.get("rerun_batch"):
                     msg = f"is already being rerun in rerun batch {in_batch['id']}"
                 else:
@@ -875,15 +876,7 @@ class Apsis:
                 if node is root:
                     prior = run
                 else:
-                    # the same query a dependency waits with
-                    _, inst_runs = self.run_store.query(
-                        job_id=node.inst.job_id, args=node.inst.args, limit_lookback=False
-                    )
-                    prior = max(
-                        (r for r in inst_runs if not r.expected),
-                        key=lambda r: run_number(r.run_id),
-                        default=None,
-                    )
+                    prior = self.run_store.get_newest_unexpected(node.inst)
                     # leave alone an instance whose newest run isn't the one in the tree,
                     # not counting expected runs
                     if (

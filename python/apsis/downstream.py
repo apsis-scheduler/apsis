@@ -6,7 +6,6 @@ import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
-import functools
 from heapq import heappop, heappush
 from ora import Time
 from typing import NamedTuple
@@ -16,7 +15,15 @@ from .config import RERUN_MAX_RUNS, RERUN_WINDOW_AFTER, RERUN_WINDOW_BEFORE
 from .jobs import Job, Jobs
 from .lib.itr import chunks
 from .lib.py import get_cfg
-from .runs import Instance, Run, RunStore, is_template, run_number, template_expand
+from .runs import (
+    Instance,
+    Run,
+    RunBrief,
+    RunStore,
+    is_template,
+    run_number,
+    template_expand,
+)
 from .scheduler import get_horizon
 from .states import State
 
@@ -31,8 +38,10 @@ MAX_PARTIAL_LOOKUPS = 50
 # most trees built at once
 MAX_TREE_BUILDS = 2
 
+# a whole run if it's in memory, else only what the tree needs of it
+TreeRun = Run | RunBrief
 # runs of each instance of a job and its instances under each parent
-Grouped = tuple[dict[Instance, list[Run]], dict[Instance, set[Instance]]]
+Grouped = tuple[dict[Instance, list[TreeRun]], dict[Instance, set[Instance]]]
 
 
 @dataclass
@@ -41,7 +50,7 @@ class Node:
 
     inst: Instance
     # oldest first
-    runs: list[Run]
+    runs: list[TreeRun]
     # the job's rerun value, or none if the job is unknown
     rerun: str | None
     depth: int = 0
@@ -49,12 +58,12 @@ class Node:
     parents: list[Instance] = field(default_factory=list)
 
     @property
-    def newest_unexpected(self) -> Run | None:
+    def newest_unexpected(self) -> TreeRun | None:
         """The newest run that isn't expected, or none."""
         return next((r for r in reversed(self.runs) if not r.expected), None)
 
     @property
-    def deciding_run(self) -> Run:
+    def deciding_run(self) -> TreeRun:
         """The newest run that isn't expected, or the newest run if all are."""
         return self.newest_unexpected or self.runs[-1]
 
@@ -223,12 +232,12 @@ def _choice_to_jso(left_out: LeftOut | None) -> dict:
     return {"included": False, "reason": left_out.reason, "parent": parent}
 
 
-def _window_time(run: Run) -> Time:
+def _window_time(run: TreeRun) -> Time:
     """Returns the schedule time of `run`, or its run store timestamp if it has none."""
     return run.times.get("schedule", run.timestamp)
 
 
-def _get_upstream(runs: Iterable[Run]) -> set[Instance]:
+def _get_upstream(runs: Iterable[TreeRun]) -> set[Instance]:
     """Returns the instances that the bound dependencies of `runs` name."""
     return {
         Instance(c.job_id, c.args) for r in runs for c in r.conds or () if isinstance(c, Dependency)
@@ -277,16 +286,16 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     loaded = {}
     partial_lookups = Counter()
 
-    def in_window(run: Run) -> bool:
+    def in_window(run: TreeRun) -> bool:
         """Returns true if `run` is in the schedule time window."""
         return since <= _window_time(run) < until
 
-    async def read_window(job_id: str) -> list[Run]:
+    async def read_window(job_id: str) -> list[TreeRun]:
         """Returns the runs of `job_id` in the schedule time window, newest first."""
         runs, cursor = [], None
         while True:
             page, cursor = run_store.query_page(
-                job_id=job_id, cursor=cursor, limit=PAGE_RUNS, limit_lookback=False
+                job_id=job_id, cursor=cursor, limit=PAGE_RUNS, limit_lookback=False, brief=True
             )
             runs += [r for r in page if in_window(r)]
             await asyncio.sleep(0)
@@ -295,15 +304,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
             if cursor is None or page[-1].timestamp < since - horizon:
                 return runs
 
-    @functools.cache
-    def group_expected() -> dict[str, list[Run]]:
-        """Returns the expected runs of each job, grouped once per tree."""
-        groups = defaultdict(list)
-        for r in run_store.get_expected_runs():
-            groups[r.inst.job_id].append(r)
-        return groups
-
-    async def read_args(job_id: str, args: dict[str, str]) -> list[Run] | None:
+    async def read_args(job_id: str, args: dict[str, str]) -> list[TreeRun] | None:
         """Returns runs of `job_id` with `args`, newest first, or none if unusable."""
         try:
             # args with every param of the job can seek the index
@@ -321,7 +322,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
             # expected runs aren't in the db
             run_ids = set(run_ids) | {
                 r.run_id
-                for r in group_expected().get(job_id, ())
+                for r in run_store.get_expected_runs(job_id)
                 if (r.inst.args == args if exact else args.items() <= r.inst.args.items())
             }
         await asyncio.sleep(0)
@@ -329,7 +330,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
             return None
         runs = []
         for page in chunks(run_ids, PAGE_RUNS):
-            runs += run_store.query(run_ids=page, limit_lookback=False)[1]
+            runs += run_store.query(run_ids=page, limit_lookback=False, brief=True)[1]
             await asyncio.sleep(0)
         return sorted(runs, key=lambda r: run_number(r.run_id), reverse=True)
 

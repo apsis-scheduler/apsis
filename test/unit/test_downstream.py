@@ -15,7 +15,8 @@ import rich.console
 
 import apsis.downstream
 from apsis.cmdline import THEME, print_downstream
-from apsis.cond.dependency import Dependency
+from apsis.cond import ConstantCondition
+from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.downstream import (
     CHOICES,
     LeftOut,
@@ -26,7 +27,7 @@ from apsis.downstream import (
     get_tree,
 )
 from apsis.jobs import InMemoryJobs, Job, Jobs
-from apsis.runs import Instance, Run, RunStore
+from apsis.runs import Instance, Run, RunBrief, RunStore
 from apsis.sqlite import SqliteDB
 from apsis.states import State
 
@@ -663,7 +664,7 @@ async def test_tree_judges_an_instance_with_a_scheduled_run(
 
 
 @pytest.mark.asyncio
-async def test_tree_groups_expected_runs_once(
+async def test_tree_reads_the_expected_runs_of_one_job_at_a_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     deps = {"root": (), "child": "root", "grandchild": "child"}
@@ -675,14 +676,40 @@ async def test_tree_groups_expected_runs_once(
     reads = []
     get_expected_runs = store.run_store.get_expected_runs
 
-    def count() -> list[Run]:
-        reads.append(None)
-        return get_expected_runs()
+    def record(job_id: str | None = None) -> list[Run]:
+        reads.append(job_id)
+        return get_expected_runs(job_id)
 
-    monkeypatch.setattr(store.run_store, "get_expected_runs", count)
+    monkeypatch.setattr(store.run_store, "get_expected_runs", record)
     await store.tree(root)
 
-    assert len(reads) == 1
+    assert set(reads) == set(deps)
+
+
+@pytest.mark.asyncio
+async def test_tree_of_briefs_is_the_same_as_of_whole_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root", "grandchild": "child"})
+    root = store.add("root")
+    store.add("child", after=None)
+    child = store.add("child", state="error")
+    pinned = PinnedDependency("root", child.inst.args, run_id=root.run_id)
+    child.conds = [ConstantCondition(True), pinned]
+    child.meta["state_reason"] = "boom"
+    store.run_store.update(child, now())
+    store.add("grandchild", state="scheduled", expected=True)
+
+    briefs = await store.tree(root)
+    for name in ("query", "query_page"):
+        read = getattr(store.run_store, name)
+        monkeypatch.setattr(
+            store.run_store, name, lambda read=read, **kw: read(**kw | {"brief": False})
+        )
+    whole = await store.tree(root)
+
+    assert briefs.to_jso() == whole.to_jso()
+    assert {type(r) for n in briefs.nodes for r in n.runs} == {Run, RunBrief}
 
 
 @pytest.mark.asyncio

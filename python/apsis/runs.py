@@ -1,5 +1,7 @@
 import asyncio
 from collections import defaultdict, namedtuple
+from dataclasses import dataclass
+import functools
 import itertools
 import jinja2
 import logging
@@ -314,6 +316,36 @@ class Run:
         self.state = state
 
 
+@dataclass(eq=False)
+class RunBrief:
+    """The parts of a stored run that a downstream tree reads, named as in `Run`."""
+
+    run_id: str
+    inst: Instance
+    timestamp: Time
+    # just the schedule time, if it has one
+    times: dict[str, Time]
+    state: State
+    # just the state reason
+    meta: dict[str, str | None]
+    conds_json: str | None
+    # expected runs aren't stored
+    expected = False
+
+    @functools.cached_property
+    def conds(self) -> list:
+        """The job and args of each of the run's dependencies, parsed only if asked for."""
+        # the conditions import this module
+        from .cond.base import Condition
+        from .cond.dependency import Dependency
+
+        return [
+            Dependency(c["job_id"], c.get("args", {}))
+            for c in ujson.loads(self.conds_json or "[]")
+            if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
+        ]
+
+
 def validate_args(run, params):
     """
     Checks that a run's args match job params.
@@ -428,6 +460,8 @@ class RunStore:
         # in-memory storage of scheduled runs that came from a schedule ie not reruns or adhoc runs
         # all runs are not expected unless they came from the scheduler
         self.__expected_runs: dict[str, Run] = {}
+        # the same runs by job id, changed only by __add_expected and __pop_expected
+        self.__job_expected_runs: defaultdict[str, dict[str, Run]] = defaultdict(dict)
 
         # in-memory mirror of runs in an active state (see ACTIVE_STATES).
         # populated on transition-in via update() and on-demand via get()/
@@ -468,7 +502,7 @@ class RunStore:
 
         log.debug(f"new run: {run}")
         if run.expected:
-            self.__expected_runs[run.run_id] = run
+            self.__add_expected(run)
         self.update(run, timestamp)
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
 
@@ -487,7 +521,7 @@ class RunStore:
             self.__run_db.upsert(run)
             self.__summary_db.upsert(run)
             # run is only in expected dict when it was a regularly scheduled run in the in the "scheduled" state
-            self.__expected_runs.pop(run.run_id, None)
+            self.__pop_expected(run.run_id)
 
         # mirror active runs so get() returns the shared object
         if run.state in ACTIVE_STATES:
@@ -509,9 +543,23 @@ class RunStore:
             raise ValueError("removing unexpected runs not supported")
 
         run = self.__expected_runs[run_id]
-        del self.__expected_runs[run_id]
+        self.__pop_expected(run_id)
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, None))
         return run
+
+    def __add_expected(self, run: Run) -> None:
+        """Adds `run` to the expected runs."""
+        self.__expected_runs[run.run_id] = run
+        self.__job_expected_runs[run.inst.job_id][run.run_id] = run
+
+    def __pop_expected(self, run_id: str) -> None:
+        """Removes `run_id` from the expected runs, if it's one."""
+        run = self.__expected_runs.pop(run_id, None)
+        if run is not None:
+            runs = self.__job_expected_runs[run.inst.job_id]
+            del runs[run_id]
+            if not runs:
+                del self.__job_expected_runs[run.inst.job_id]
 
     def archivable(self, run_id) -> bool:
         """
@@ -571,9 +619,11 @@ class RunStore:
         """
         return list(self.__active_runs.values())
 
-    def get_expected_runs(self) -> list[Run]:
-        """Returns the expected runs, which are held only in memory."""
-        return list(self.__expected_runs.values())
+    def get_expected_runs(self, job_id: str | None = None) -> list[Run]:
+        """Returns the expected runs, which are held only in memory, of `job_id` if not none."""
+        if job_id is None:
+            return list(self.__expected_runs.values())
+        return list(self.__job_expected_runs.get(job_id, {}).values())
 
     # FIXME: Remove `when` from the result; I think we don't use it.
     # FIXME: Remove `since`?
@@ -586,6 +636,7 @@ class RunStore:
         args=None,
         with_args=None,
         limit_lookback=True,
+        brief: bool = False,
     ):
         """
         :param state:
@@ -600,6 +651,9 @@ class RunStore:
         :param limit_lookback:
           If True (default), applies lookback window. If False, queries all runs.
           Set to False for condition checks that need to see all active runs.
+        :param brief:
+          If true, returns a `RunBrief` for each run that isn't in memory.
+          Only with `run_ids`, `limit_lookback=False`, and no other filter.
         """
         in_memory_list, db_kwargs = self.__prepare_query(
             run_ids=run_ids,
@@ -612,7 +666,12 @@ class RunStore:
         )
         in_memory_ids = {r.run_id for r in in_memory_list}
 
-        db_runs = [r for r in self.__query_run_db(**db_kwargs) if r.run_id not in in_memory_ids]
+        if brief:
+            assert all(v is None for k, v in db_kwargs.items() if k != "run_ids")
+            db_runs = self.__run_db.query_briefs(db_kwargs["run_ids"] - in_memory_ids)
+        else:
+            db_runs = self.__query_run_db(**db_kwargs)
+            db_runs = [r for r in db_runs if r.run_id not in in_memory_ids]
 
         return now(), in_memory_list + db_runs
 
@@ -637,7 +696,7 @@ class RunStore:
         """
         # Look up IDs first so we don't walk or match arguments on unrelated runs.
         if run_ids is None:
-            in_memory = itertools.chain(self.__expected_runs.values(), self.__active_runs.values())
+            in_memory = itertools.chain(self.get_expected_runs(job_id), self.__active_runs.values())
         else:
             run_ids = set(iterize(run_ids))
             in_memory = (
@@ -725,6 +784,12 @@ class RunStore:
             job_id=job_id, args=args, with_args=with_args, limit=limit
         )
 
+    def get_newest_unexpected(self, inst: Instance) -> Run | None:
+        """Returns the newest run of `inst` that isn't expected, or none."""
+        # the db has all of these and no expected ones
+        run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args)
+        return None if run_id is None else self.get(run_id)[1]
+
     def query_page(
         self,
         *,
@@ -738,7 +803,8 @@ class RunStore:
         cursor: str | None = None,
         limit: int,
         limit_lookback: bool = True,
-    ) -> tuple[list["Run"], str | None]:
+        brief: bool = False,
+    ) -> tuple[list["Run | RunBrief"], str | None]:
         """
         Returns one page of at most `limit` runs matching the filters, newest
         first, merging the in-memory mirror with the DB and deduping.
@@ -750,6 +816,9 @@ class RunStore:
           A run_id; the page holds only runs below it.  None starts newest.
         :param limit_lookback:
           If True (default), applies lookback window. If False, queries all runs.
+        :param brief:
+          If true, returns a `RunBrief` for each run that isn't in memory.
+          Only with `job_id`, `limit_lookback=False`, and no other filter.
         :return:
           `runs, next_cursor` where `runs` holds at most `limit` runs newest
           first and `next_cursor` is the run_id for the next page, or None on
@@ -776,17 +845,19 @@ class RunStore:
         in_memory_ids = {r.run_id for r in in_memory_list}
 
         # limit+1 detects a further page, and drop db rows already held in memory
-        db_page = [
-            r
-            for r in self.__run_db.query_paged(
+        if brief:
+            assert all(v is None for k, v in db_kwargs.items() if k != "job_id")
+            assert schedule_since is None and schedule_until is None
+            rows = self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit + 1)
+        else:
+            rows = self.__run_db.query_paged(
                 **db_kwargs,
                 schedule_since=schedule_since,
                 schedule_until=schedule_until,
                 max_rowid=max_rowid,
                 limit=limit + 1,
             )
-            if r.run_id not in in_memory_ids
-        ]
+        db_page = [r for r in rows if r.run_id not in in_memory_ids]
 
         merged = sorted(in_memory_list + db_page, key=lambda r: run_number(r.run_id), reverse=True)
         page = merged[:limit]
@@ -893,9 +964,7 @@ class RunStore:
         # Note: runs in __active_runs are always persisted in the DB too, so
         # the DB count already reflects them.  Only __expected_runs runs are
         # in-memory-only (scheduled/new, never in the runs table).
-        expected = self.__expected_runs.values()
-        if job_id is not None:
-            expected = (r for r in expected if r.inst.job_id == job_id)
+        expected = self.get_expected_runs(job_id)
         if state is not None:
             states = set(to_state(s) for s in iterize(state))
             expected = (r for r in expected if r.state in states)

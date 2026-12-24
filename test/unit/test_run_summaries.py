@@ -1,3 +1,4 @@
+from pathlib import Path
 import random
 import sqlite3
 import threading
@@ -331,10 +332,19 @@ async def test_send_scoped_init_runs(tmp_path, monkeypatch):
     assert ws.frames[-1] == [{"type": "summary_init_done"}]
 
 
+# the index holds only batch runs, so a page of it takes both, and without it each db page has one
+@pytest.mark.parametrize("index, pages", [(True, [[5, 1]]), (False, [[5], [1]])])
 @pytest.mark.asyncio
-async def test_send_scoped_init_rerun_batches(tmp_path, monkeypatch):
+async def test_send_scoped_init_rerun_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index: bool, pages: list[list[int]]
+) -> None:
     monkeypatch.setattr("apsis.sqlite.SUMMARY_PAGE_SIZE", 2)
-    run_store = make_run_store(tmp_path)
+    db = make_db(tmp_path)
+    if not index:
+        with sqlite3.connect(tmp_path / "apsis.db") as conn:
+            conn.execute("DROP INDEX idx_run_summary_batch")
+        db = SqliteDB.open(tmp_path / "apsis.db")
+    run_store = RunStore(db, lookback=86400)
     run_store.add(Run(Instance("a", {}), expected=True))
     runs = add_runs(run_store, "a", 6)
     # leaves a db page without a batch run between two with one
@@ -349,7 +359,7 @@ async def test_send_scoped_init_rerun_batches(tmp_path, monkeypatch):
     ws = FakeWs()
     scope = SummaryScope(init=True, types=frozenset({"run"}), rerun_batches=True)
     await send_scoped_init(apsis, ws, scope)
-    assert ws.ids() == [[runs[5].run_id], [runs[1].run_id]]
+    assert ws.ids() == [[runs[i].run_id for i in page] for page in pages]
     assert ws.frames[-1] == [{"type": "summary_init_done"}]
 
 

@@ -98,6 +98,42 @@ async def test_instance_changed_while_creating(tmp_path: Path, change: str) -> N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "change, rerun", [("pending retry", False), ("only expected", False), ("expected", True)]
+)
+async def test_newest_run_after_the_tree_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, rerun: bool
+) -> None:
+    apsis, db, (a, b, _) = await _make_apsis(tmp_path)
+    apsis.jobs = Jobs(_chain({"type": "no-op", "success": False}), db.job_db)
+    apsis.jobs.get_job("b").retry = Retry(1, 300)
+
+    async def build(*args: Any) -> Tree:
+        """Builds the tree, then changes b before the batch gets to it."""
+        tree = await get_tree(*args)
+        if change == "pending retry":
+            with apsis.run_store.publisher.subscription(
+                predicate=lambda m: m.job_id == "b" and m.state == State.scheduled
+            ) as sub:
+                # starting a waiting run skips the wait
+                await apsis.start(await apsis.schedule(None, Instance("b", {})))
+                # the first is the run started and the second its retry
+                await anext(sub)
+                await anext(sub)
+        else:
+            await apsis.schedule(ora.now() + 3600, Instance("b", {}), expected=True)
+        if change == "only expected":
+            db.archive(tmp_path / "archive.db", [b.run_id])
+        return tree
+
+    monkeypatch.setattr("apsis.apsis.get_tree", build)
+    batch = await apsis.rerun_batch(a, "not-succeeded")
+
+    assert batch.changed == ([] if rerun else [Instance("b", {})])
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "include, succeeded, rerun, left",
     [
         # b succeeded, so not-succeeded leaves it out, which doesn't stop c
@@ -168,6 +204,17 @@ async def test_one_batch_of_an_instance_at_a_time(tmp_path: Path) -> None:
     for _ in range(2):
         with pytest.raises(RunError, match=f"in rerun batch {batch.batch_id}$"):
             await apsis.rerun_batch(a, "not-succeeded")
+    await apsis.shut_down()
+
+
+@pytest.mark.asyncio
+async def test_refusal_names_the_batch_of_a_run_scheduled_for_later(tmp_path: Path) -> None:
+    apsis, _, (a, _, _) = await _make_apsis(tmp_path)
+    # like a pending retry of a batch run, which is only in the db
+    await apsis.rerun(a, time=ora.now() + 3600, meta={"rerun_batch": {"id": "b7"}})
+
+    with pytest.raises(RunError, match="in rerun batch b7$"):
+        await apsis.rerun_batch(a, "not-succeeded")
     await apsis.shut_down()
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import ora
 import random
+import sqlite3
 import ujson
 
 import pytest
@@ -170,6 +171,38 @@ def test_run_store_query_with_args(tmp_path):
 
     result = list(store.query(with_args={"k": "other"})[1])
     assert result == []
+
+
+def test_expected_runs_by_job_through_every_change(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+
+    def check(**jobs: list[Run]) -> None:
+        """Checks that lookups by each job find just its expected runs, in order."""
+        for job_id, runs in jobs.items():
+            assert store.get_expected_runs(job_id) == runs
+            assert store.count_runs(job_id=job_id, state=State.scheduled) == len(runs)
+            _, found = store.query(job_id=job_id, state=State.scheduled)
+            assert found == runs
+
+    a0, a1, b0 = (Run(Instance(j, {}), expected=True) for j in "aab")
+    for run in (a0, a1, b0):
+        _schedule(store, run)
+    check(a=[a0, a1], b=[b0])
+
+    # a change that leaves it expected keeps its place
+    store.update(a0, ora.now())
+    check(a=[a0, a1], b=[b0])
+
+    # starting
+    _transition(store, a0, State.waiting)
+    check(a=[a1], b=[b0])
+
+    # unscheduling the last one of a job, then scheduling another
+    store.remove(b0.run_id)
+    check(a=[a1], b=[])
+    b1 = Run(Instance("b", {}), expected=True)
+    _schedule(store, b1)
+    check(a=[a1], b=[b1])
 
 
 def test_run_store_query_no_duplicates_after_transition(tmp_path):
@@ -444,6 +477,33 @@ def test_summaries_persisted_transition(tmp_path, monkeypatch):
 
     # live updates carry the moved run, and the rest come through once each
     assert summary_ids([first, *it]) == [run_ids[2], run_ids[1]]
+
+
+def test_newest_unexpected_run_of_an_instance(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    inst = Instance("job", {"a": "1"})
+    _schedule(store, Run(inst, expected=True))
+    assert store.get_newest_unexpected(inst) is None
+
+    _persist_run(store, "job", {"a": "1"})
+    # like one a person scheduled for later
+    later = Run(inst)
+    _schedule(store, later)
+    # newer runs that aren't of the instance, and a newer expected one
+    _persist_run(store, "job", {"a": "2"})
+    _persist_run(store, "job", {"a": "1", "b": "1"})
+    _persist_run(store, "other", {"a": "1"})
+    _schedule(store, Run(inst, expected=True))
+
+    assert store.get_newest_unexpected(inst) == later
+
+
+def test_run_log_insert_is_committed(tmp_path: Path) -> None:
+    SqliteDB.create(tmp_path / "apsis.db")
+    SqliteDB.open(tmp_path / "apsis.db").run_log_db.insert("r1", ora.now(), "started")
+
+    with sqlite3.connect(tmp_path / "apsis.db") as conn:
+        assert conn.execute("SELECT message FROM run_history").fetchall() == [("started",)]
 
 
 def test_upsert_durability(tmp_path):
