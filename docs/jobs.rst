@@ -210,7 +210,7 @@ It takes one of these values.
 A job without `rerun` takes the `rerun.job_default` value from the
 :ref:`config <config>`, which is `not-succeeded` unless set.  The job page and
 the job API show the value that applies.  The setting doesn't limit rerunning a
-single run.
+single run, or the run you name in a rerun with downstream runs.
 
 The downstream tree of RUN-ID in the REST API lists the instances downstream of
 it and says for each `CHOICE` whether a rerun would include them.
@@ -222,11 +222,12 @@ it and says for each `CHOICE` whether a rerun would include them.
 - `everything`: those that didn't succeed and those that did
 
 An instance succeeded if its newest run did, so an older success doesn't count,
-and a run that the scheduler has only scheduled doesn't count if the instance has
-other runs.  No choice reruns an instance of a `never` job or one with a run in
-flight.  An instance is also left out if a parent it needs isn't being rerun.  A
-succeeded instance needs every parent of it downstream of RUN-ID, and other
-instances need those that finished without success.
+and a run that is still `new` or that the scheduler has only scheduled doesn't
+count if the instance has other runs.  No choice reruns an instance of a `never`
+job or one with a run in flight.  An instance is also left out if a parent it
+needs isn't being rerun.  A succeeded instance needs every parent of it
+downstream of RUN-ID, and other instances need those that finished without
+success.
 
 
 .. _binding:

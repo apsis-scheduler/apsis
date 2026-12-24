@@ -89,7 +89,8 @@ Each INSTANCE is:
 - `run_ids` are the instance's runs, oldest first.
 - `run_id` is the run that decides the instance, which is the newest run that
   is scheduled, waiting, starting, running or stopping, else the newest run,
-  passing over runs the scheduler has only scheduled unless there are no others.
+  passing over runs left in the `new` state and runs the scheduler has only
+  scheduled unless there are no others.
 - `state` is the state of that run, and `state_reason` is the reason for its
   last transition, or null.
 - A run the scheduler has only scheduled doesn't count toward `state`,
