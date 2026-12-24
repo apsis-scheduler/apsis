@@ -363,6 +363,14 @@ class RunDB:
         ).fetchall()
         return WINDOW_INDEXES <= {name for (name,) in rows}
 
+    def __read(self, sql: str, params: tuple) -> list[tuple]:
+        """Returns the rows of `sql` and then ends any open transaction."""
+        con = self.__connection.connection
+        rows = con.execute(sql, params).fetchall()
+        # a failed write leaves one open, and reading in it blocks checkpoints and later writes
+        con.commit()
+        return rows
+
     @staticmethod
     def __build_where(
         *,
@@ -554,9 +562,7 @@ class RunDB:
             # match main: unknown/malformed IDs are just LookupError, not 500.
             raise LookupError(f"no run: {run_id}")
         # sql instead of sqlalchemy for performance
-        rows = self.__connection.connection.execute(
-            f"SELECT {', '.join(RUN_COLUMNS)} FROM runs WHERE rowid = ?", (rowid,)
-        ).fetchall()
+        rows = self.__read(f"SELECT {', '.join(RUN_COLUMNS)} FROM runs WHERE rowid = ?", (rowid,))
         if len(rows) == 0:
             raise LookupError(f"no run: {run_id}")
         (run,) = self.__decode_rows(rows)
@@ -655,11 +661,11 @@ class RunDB:
     def __query_briefs(self, where: str, params: tuple) -> list[RunBrief]:
         """Returns a `RunBrief` for each run that sql `where` with `params` picks."""
         # sql instead of sqlalchemy for performance
-        rows = self.__connection.connection.execute(
+        rows = self.__read(
             f"SELECT run_id, timestamp, job_id, args, state, {SCHEDULE_TIME_SQL},"
             f" json_extract(meta, '$.state_reason'), conds FROM runs WHERE {where}",
             params,
-        ).fetchall()
+        )
         return [
             RunBrief(
                 run_id,
@@ -690,11 +696,11 @@ class RunDB:
     ) -> str | None:
         """Returns the newest run ID of `job_id` with exactly `args`, unless one is `busy`."""
         # one read of the instance's runs through idx_runs_job_args
-        ((rowid, is_busy),) = self.__connection.connection.execute(
+        ((rowid, is_busy),) = self.__read(
             "SELECT max(rowid), max(state IN (SELECT value FROM json_each(?))) FROM runs"
             " WHERE job_id = ? AND args = ?",
             (json.dumps([s.name for s in busy]), job_id, canonical_args_json(args)),
-        ).fetchall()
+        )
         return None if rowid is None or is_busy else _make_run_id(rowid)
 
     def query_run_ids(
@@ -715,11 +721,11 @@ class RunDB:
             for k, v in (with_args or {}).items():
                 where.append("json_extract(args, ?) = ?")
                 params += (_args_path(k), v)
-        rows = self.__connection.connection.execute(
+        rows = self.__read(
             "SELECT rowid FROM runs INDEXED BY idx_runs_job_args"
             f" WHERE {' AND '.join(where)} LIMIT ?",
             (*params, limit),
-        ).fetchall()
+        )
         return [_make_run_id(rowid) for (rowid,) in rows]
 
     @staticmethod

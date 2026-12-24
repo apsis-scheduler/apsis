@@ -541,6 +541,28 @@ def test_upsert_durability(tmp_path):
     )
 
 
+def test_get_ends_the_transaction_of_a_failed_write(tmp_path: Path) -> None:
+    path = tmp_path / "apsis.db"
+    SqliteDB.create(path)
+    store = RunStore(SqliteDB.open(path, timeout=0.1), lookback=None)
+    run = Run(Instance("job", {}))
+    store.add(run)
+    other = sqlite3.connect(path, isolation_level=None)
+
+    # another connection holds the write lock past the timeout
+    other.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        store.update(run, ora.now())
+    other.execute("ROLLBACK")
+    store.get(run.run_id)
+
+    ((busy, _, _),) = other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    assert not busy
+    # this write fails if apsis still reads from before the other commit
+    other.execute("UPDATE clock SET time = 1")
+    store.update(run, ora.now())
+
+
 def test_active_run_is_singleton_across_get(tmp_path):
     """
     An active run must have a single in-memory identity.

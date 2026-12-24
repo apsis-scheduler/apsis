@@ -460,7 +460,7 @@ class RunStore:
     - Satisfies run queries.
     """
 
-    Message = namedtuple("Message", ("run_id", "job_id", "args", "state"))
+    Message = namedtuple("Message", ("run_id", "state"))
 
     def __init__(self, db, *, lookback: float | None):
         """
@@ -520,9 +520,7 @@ class RunStore:
         if run.expected:
             self.__add_expected(run)
         self.update(run, timestamp)
-        self.publisher.publish(
-            run.inst, self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state)
-        )
+        self.publisher.publish(run.inst, self.Message(run.run_id, run.state))
 
     # FIXME: Remove timestamp.
     def update(self, run, timestamp):
@@ -548,9 +546,7 @@ class RunStore:
             self.__active_runs.pop(run.run_id, None)
 
         # FIXME: Separate transition() so we don't send this on updates.
-        self.publisher.publish(
-            run.inst, self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state)
-        )
+        self.publisher.publish(run.inst, self.Message(run.run_id, run.state))
 
     def remove(self, run_id, *, expected=True):
         """
@@ -564,9 +560,7 @@ class RunStore:
 
         run = self.__expected_runs[run_id]
         self.__pop_expected(run_id)
-        self.publisher.publish(
-            run.inst, self.Message(run.run_id, run.inst.job_id, run.inst.args, None)
-        )
+        self.publisher.publish(run.inst, self.Message(run.run_id, None))
         return run
 
     def __add_expected(self, run: Run) -> None:
