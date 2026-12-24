@@ -91,9 +91,9 @@ div
                   span.code {{ rerunChanges.env.to }}
                 template(v-if="rerunChanges.command")
                   div command from
-                  div.code {{ rerunChanges.command.from }}
+                  div.code(style="white-space: pre-wrap") {{ JSON.stringify(rerunChanges.command.from, null, 1).replace(/\n */g, ' ') }}
                   div to
-                  div.code {{ rerunChanges.command.to }}
+                  div.code(style="white-space: pre-wrap") {{ JSON.stringify(rerunChanges.command.to, null, 1).replace(/\n */g, ' ') }}
                 div by {{ rerunChanges.user }}
 
             tr(v-if="run.program")

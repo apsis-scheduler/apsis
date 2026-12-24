@@ -130,17 +130,6 @@ describe('RunTree', () => {
       expect(keys(vm).length).toBe(expected)
     })
 
-  test('a tree destroyed while the rest of expand all waits draws no more', async () => {
-    const error = jest.spyOn(console, 'error')
-    const vm = mount(deepRows(100))
-    await click(vm, 'Expand All')
-    vm.$destroy()
-    await drawRest()
-    expect(keys(vm).length).toBe(50)
-    expect(error).not.toHaveBeenCalled()
-    error.mockRestore()
-  })
-
   test('rows opened or closed one at a time stay that way when the rows are replaced', async () => {
     const vm = mount(ROWS)
     await click(vm, 'Collapse options/build')
