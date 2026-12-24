@@ -65,7 +65,7 @@ describe('RerunBatchesView', () => {
   })
 
   it('lists batches newest first, with what is known of each from the loaded runs', async () => {
-    const header = {id: 'b9', user: 'someone', time: '2026-12-22T18:12:00+00:00', run_id: 'r1', choice: 'not-succeeded'}
+    const header = {id: 'b9', user: 'someone', time: '2026-12-22T18:12:00+00:00', run_id: 'r1'}
     receive(
       run('r1', 'failure'),
       run('r9', 'success', header),
@@ -80,21 +80,21 @@ describe('RerunBatchesView', () => {
 
     const job = 'prices/load(date=2026-12-05)'
     expect(rows(vm)).toEqual([
-      ['b50', job, '', '', '', '1', '1 error'],
-      ['b9', job, '2026-12-22 18:12:00', 'someone', 'failed', '2', '2 success'],
+      ['b50', job, '', '', '1 error'],
+      ['b9', job, '2026-12-22 18:12:00', 'someone', '2 success'],
     ])
     const link = vm.$el.querySelector('tbody a')
     expect(JSON.parse(link.getAttribute('data-to'))).toEqual({name: 'rerun-batch', params: {batch_id: 'b50'}})
   })
 
   it('counts the states as runs change', async () => {
-    const counts = () => rows(vm).map(cells => cells.slice(5))
+    const counts = () => rows(vm).map(cells => cells.slice(4))
     receive(run('r9', 'running', {id: 'b9'}), run('r10', 'waiting', {id: 'b9'}))
     await vm.$nextTick()
-    expect(counts()).toEqual([['2', '1 waiting1 running']])
+    expect(counts()).toEqual([['1 waiting1 running']])
 
     receive(run('r9', 'success', {id: 'b9'}), run('r10', 'running', {id: 'b9'}), run('r11', 'waiting', {id: 'b9'}))
     await vm.$nextTick()
-    expect(counts()).toEqual([['3', '1 waiting1 running1 success']])
+    expect(counts()).toEqual([['1 waiting1 running1 success']])
   })
 })

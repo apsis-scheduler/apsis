@@ -140,7 +140,7 @@ describe('rerun batch page', () => {
     ]))
 
     expect(text(find('.title'))).toBe('Rerun batch b41')
-    expect(header()).toBe('rerun of r100 with failed, started 2026-12-22 18:12:00 by someone')
+    expect(header()).toBe('reran failed dependents of r100, started 2026-12-22 18:12:00 by someone')
     expect(find('.subhead a').getAttribute('href')).toBe('/runs/r100')
     expect(all('.counts > span').map(text)).toEqual(['2 success', '1 failure', '1 skipped'])
     expect(find('.cancel')).toBe(null)
@@ -154,14 +154,14 @@ describe('rerun batch page', () => {
     expect(find('li a').getAttribute('href')).toBe('/runs/r101')
   })
 
-  test('says with all marked always and leaves out an unknown user', async () => {
+  test('says it reran dependents marked always and leaves out an unknown user', async () => {
     await respond(batch(FINISHED, {choice: 'always', user: null}))
-    expect(header()).toBe('rerun of r100 with all marked always, started 2026-12-22 18:12:00')
+    expect(header()).toBe('reran dependents marked always of r100, started 2026-12-22 18:12:00')
   })
 
-  test('shows a choice it does not know as it is', async () => {
+  test('says only that it reran dependents for a choice it does not know', async () => {
     await respond(batch(FINISHED, {choice: 'only-failed', user: null}))
-    expect(header()).toBe('rerun of r100 with only-failed, started 2026-12-22 18:12:00')
+    expect(header()).toBe('reran dependents of r100, started 2026-12-22 18:12:00')
   })
 
   test('the batch ID stays one path segment of the fetch URLs', async () => {

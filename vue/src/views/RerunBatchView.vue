@@ -4,9 +4,9 @@ div
     div.title
       | Rerun batch {{ batch_id }}
     div.subhead
-      | rerun of&nbsp;
+      | {{ CHOICE_NAMES[batch.choice] || 'reran dependents' }} of&nbsp;
       Run(:run-id="batch.run_id")
-      | &nbsp;with {{ CHOICE_NAMES[batch.choice] || batch.choice }}, started&nbsp;
+      | , started&nbsp;
       Timestamp(:time="batch.time")
       span(v-if="batch.user") &nbsp;by {{ batch.user }}
 

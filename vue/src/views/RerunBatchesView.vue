@@ -11,8 +11,6 @@ div
         th Job
         th Started
         th By
-        th Choice
-        th Runs
         th States
     tbody
       tr(v-for="batch in batches" :key="batch.id")
@@ -22,8 +20,6 @@ div
         td: JobWithArgs(:job-id="batch.first.job_id" :args="batch.first.args")
         td: Timestamp(v-if="batch.header.time" :time="batch.header.time")
         td {{ batch.header.user }}
-        td {{ CHOICE_NAMES[batch.header.choice] || batch.header.choice }}
-        td {{ batch.count }}
         td
           .counts.row-centered
             span.row-centered(v-for="state in sortStates(Object.keys(batch.counts))" :key="state")
@@ -38,7 +34,7 @@ import { countBy, groupBy, map, sortBy } from 'lodash'
 import JobWithArgs from '@/components/JobWithArgs'
 import State from '@/components/State'
 import Timestamp from '@/components/Timestamp'
-import { CHOICE_NAMES, sortStates } from '@/runs'
+import { sortStates } from '@/runs'
 import store from '@/store'
 import { BATCHES_SCOPE, setSummaryScope } from '@/summary.js'
 
@@ -53,7 +49,6 @@ export default {
 
   data() {
     return {
-      CHOICE_NAMES,
       store,
     }
   },
@@ -74,7 +69,6 @@ export default {
           id,
           first,
           header: (first && first.rerun_batch) || {},
-          count: batchRuns.length,
           counts: countBy(batchRuns, 'state'),
         }
       })
