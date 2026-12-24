@@ -8,9 +8,11 @@ from typing import Any
 
 import ora
 import pytest
+import rich.console
 import ujson
 
 from apsis.apsis import Apsis
+from apsis.cmdline import THEME, format_time, print_batch_tree, print_rerun_batch
 from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.config import check
 from apsis.downstream import Tree, get_tree
@@ -836,3 +838,52 @@ async def test_cancel_batch_whose_first_run_is_archived(tmp_path: Path) -> None:
 
     assert run_ids == [*batch.run_ids[::-1], later]
     await apsis.shut_down()
+
+
+def test_print_batch_tree() -> None:
+    con = rich.console.Console(theme=THEME)
+    time = "2026-01-01T12:00:00Z"
+    runs = [
+        {"run_id": run_id, "job_id": job_id, "args": {}, "state": "success", "pinned": pinned}
+        for run_id, job_id, pinned in (
+            # r2 isn't listed
+            ("r4", "a", ["r2"]),
+            ("r5", "b", ["r4"]),
+            ("r6", "c", ["r4", "r5"]),
+            ("r7", "d", []),
+        )
+    ]
+    batch = {
+        "id": "b4",
+        "user": "alice",
+        "time": time,
+        "run_id": "r1",
+        "choice": "always",
+        "runs": runs,
+        "counts": {"success": 4},
+    }
+
+    with con.capture() as capture:
+        print_batch_tree(batch, con)
+
+    assert capture.get().splitlines() == [
+        f"rerun batch b4: always rerun of r1 by alice at {format_time(time)}",
+        "4 success",
+        "[+] r4 a() success  waits on r2",
+        "  [+] r5 b() success",
+        "  [+] r6 c() success  also waits on r5",
+        "[+] r7 d() success",
+    ]
+
+
+def test_print_changed() -> None:
+    con = rich.console.Console(theme=THEME)
+    batch = {"id": "b4", "run_ids": ["r4"], "changed": [{"job_id": "load", "args": {}}]}
+
+    with con.capture() as capture:
+        print_rerun_batch(batch, con)
+
+    assert capture.get().splitlines() == [
+        "rerun batch b4: r4",
+        "not rerunning load(), it can't be rerun now",
+    ]

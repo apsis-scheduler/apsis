@@ -34,6 +34,22 @@ def test_rerun():
         assert new_output != output
 
 
+def test_cli_rerun_several():
+    svc = ApsisService()
+    dump_job(svc.jobs_dir, _job("job"))
+    with svc:
+        run_ids = [svc.client.schedule("job", {})["run_id"] for _ in range(2)]
+        for run_id in run_ids:
+            svc.wait_run(run_id)
+
+        code, out = svc.run_apsis_cmd("rerun", *run_ids)
+
+        assert code == 0
+        new_ids = set(svc.client.get_job_runs("job")) - set(run_ids)
+        assert len(new_ids) == 2
+        assert all(f"run {r} job()" in out.decode() for r in new_ids)
+
+
 def _job(job_id: str, **settings: str) -> Job:
     return jso_to_job({"program": {"type": "no-op"}, **settings}, job_id)
 

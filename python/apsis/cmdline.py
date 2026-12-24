@@ -1,6 +1,9 @@
+from collections import defaultdict
+from collections.abc import Callable, Iterator
 from ora import Time, Daytime, NonexistentDateDaytime, now, get_display_time_zone
 import rich.box
 import rich.console
+from rich.markup import escape
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -12,6 +15,7 @@ import apsis.lib.memo
 import apsis.lib.parse
 import apsis.lib.py
 import apsis.lib.string
+from apsis.runs import Instance
 
 # -------------------------------------------------------------------------------
 
@@ -30,8 +34,8 @@ THEME = rich.theme.Theme(
 
 
 @apsis.lib.memo.memoize
-def get_console():
-    return rich.console.Console(theme=THEME)
+def get_console(*, stderr: bool = False) -> rich.console.Console:
+    return rich.console.Console(theme=THEME, stderr=stderr)
 
 
 # -------------------------------------------------------------------------------
@@ -267,6 +271,114 @@ def print_runs(runs, con, *, arg_style="separate"):
 
     con.print(table)
     con.print()
+
+
+# downstream left out reasons printed differently from their json values
+LEFT_OUT_TEXT = {
+    "in-flight": "in flight",
+    "never": "rerun: never",
+    "cycle": "in a dependency cycle",
+}
+
+
+def _walk_tree(
+    roots: list[dict], get_children: Callable[[dict], list[dict]]
+) -> Iterator[tuple[dict, int]]:
+    """Yields each node under `roots` with its depth, depth first."""
+    stack = [(n, 0) for n in reversed(roots)]
+    while stack:
+        node, depth = stack.pop()
+        yield node, depth
+        stack.extend((c, depth + 1) for c in reversed(get_children(node)))
+
+
+def _print_tree_line(state: str, depth: int, line: str, con: rich.console.Console) -> None:
+    """Prints `line` of markup after the symbol of `state`, indented to `depth`."""
+    indent = Text("  " * depth)
+    con.print(indent + STATE_SYM[state] + " " + Text.from_markup(line), soft_wrap=True)
+
+
+def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None:
+    """
+    Prints a downstream tree from the API as rerun with `choice`.
+    """
+    children = defaultdict(list)
+    for node in tree["instances"]:
+        parent = node["parents"][0]
+        children[Instance(parent["job_id"], parent["args"])].append(node)
+
+    # depth first so each instance prints under its tree parent
+    for node, depth in _walk_tree(
+        [tree["root"]], lambda n: children[Instance(n["job_id"], n["args"])]
+    ):
+        line = f"[run]{' '.join(node['run_ids'])}[/] {format_instance(node)} {node['state']}"
+        if node["state_reason"] is not None:
+            line += f": {escape(node['state_reason'])}"
+        left_out = node.get("choices", {}).get(choice)
+        if left_out is not None and not left_out["included"]:
+            if left_out["parent"] is None:
+                why = LEFT_OUT_TEXT.get(left_out["reason"], left_out["reason"])
+            else:
+                why = f"needs {format_instance(left_out['parent'])}, which isn't being rerun"
+            line += f"  [warning]left out, {why}[/]"
+        # the first parent is the one it's printed under, except for the root
+        others = node["parents"] if node is tree["root"] else node["parents"][1:]
+        if others:
+            line += f"  also depends on {', '.join(map(format_instance, others))}"
+        _print_tree_line(node["state"], depth, line, con)
+
+    total = len(tree["instances"])
+    counts = tree["counts"]
+    others = "".join(f", {n} with {c}" for c, n in counts.items() if c != choice)
+    con.print(
+        f"{counts[choice]} of {total} downstream instances would be rerun with {choice}{others}",
+        soft_wrap=True,
+    )
+    if tree["truncated"]:
+        con.print(f"the tree is cut short at {total} downstream instances", soft_wrap=True)
+
+
+def print_rerun_batch(batch: dict, con: rich.console.Console) -> None:
+    """
+    Prints a rerun batch from the API.
+    """
+    con.print(f"rerun batch {batch['id']}: [run]{' '.join(batch['run_ids'])}[/]", soft_wrap=True)
+    for inst in batch["changed"]:
+        con.print(
+            f"not rerunning {format_instance(inst)}, it can't be rerun now",
+            soft_wrap=True,
+        )
+
+
+def print_batch_tree(batch: dict, con: rich.console.Console) -> None:
+    """
+    Prints a rerun batch read from the API, with each run under one it's pinned to.
+    """
+    by = "" if batch["user"] is None else f" by {escape(batch['user'])}"
+    con.print(
+        f"rerun batch {batch['id']}: {batch['choice']} rerun of [run]{batch['run_id']}[/]{by}"
+        f" at {format_time(batch['time'])}",
+        soft_wrap=True,
+    )
+    con.print(", ".join(f"{n} {s}" for s, n in batch["counts"].items()), soft_wrap=True)
+
+    listed = {r["run_id"] for r in batch["runs"]}
+    roots = []
+    children = defaultdict(list)
+    for run in batch["runs"]:
+        if run["pinned"] and run["pinned"][0] in listed:
+            children[run["pinned"][0]].append(run)
+        else:
+            roots.append(run)
+
+    for run, depth in _walk_tree(roots, lambda r: children[r["run_id"]]):
+        line = f"[run]{run['run_id']}[/] {format_instance(run)} {run['state']}"
+        # the run it's printed under goes without saying
+        others = run["pinned"][1 if depth else 0 :]
+        if others:
+            also = "also " if depth else ""
+            line += f"  {also}waits on [run]{', '.join(others)}[/]"
+        _print_tree_line(run["state"], depth, line, con)
 
 
 def print_api_error(err, con):
