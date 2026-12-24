@@ -17,7 +17,7 @@ import ujson
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
-from .cond.dependency import UNFINISHED_STATES, Dependency, PinnedDependency, get_pins, pin
+from .cond.dependency import UNFINISHED_STATES, get_pins, pin
 from .downstream import (
     MAX_TREE_BUILDS,
     Batch,
@@ -857,16 +857,15 @@ class Apsis:
             included = [n for n in downstream if n.inst not in left_out]
             # the root goes first even if it depends on itself
             order = ([root] if rerun_root else []) + get_creation_order(included)
-            insts = {n.inst for n in order}
             # taken before yielding since an expected run may start while creating
             judged = {n.inst: n.newest_unexpected.run_id for n in included}
 
             # named but left out or not in the tree
-            batch = Batch(changed=sorted((include or set()) - insts))
+            batch = Batch(changed=sorted((include or set()) - {n.inst for n in order}))
             # a task of its own, which carries on if the caller is cancelled
             task = self.__batch_tasks.add(
                 f"rerun batch of {run.run_id} {id(batch)}",
-                self.__create_batch(batch, run, choice, root, order, insts, judged, user, changes),
+                self.__create_batch(batch, run, choice, root, order, judged, user, changes),
             )
         except BaseException:
             self.__batch_roots.discard(run.inst)
@@ -886,7 +885,6 @@ class Apsis:
         choice: str,
         root: Node,
         order: Sequence[Node],
-        insts: Set[Instance],
         judged: Mapping[Instance, str],
         user: str | None,
         changes: dict | None,
@@ -940,11 +938,7 @@ class Apsis:
                         "run_ids": [],
                     }
                     self.run_log.info(run, by_user(f"started rerun batch {batch.batch_id}", user))
-                conds = new_run.conds or []
-                # each pinned run once, in order
-                waits = list(
-                    dict.fromkeys(c.run_id for c in conds if isinstance(c, PinnedDependency))
-                )
+                waits = list(get_pins(new_run.conds).values())
                 # save the list after each run so a hard stop can't lose it
                 self.add_to_batch(batch.batch_id, new_run.run_id, header, pinned=waits)
 
@@ -952,14 +946,6 @@ class Apsis:
                 if waits:
                     msg += f", waits on {', '.join(waits)}"
                 self.run_log.info(new_run, msg)
-                for cond in conds:
-                    if type(cond) is Dependency:
-                        inst = Instance(cond.job_id, cond.args)
-                        if inst in insts and inst not in created:
-                            self.run_log.info(
-                                new_run,
-                                f"dependency on {inst} not pinned, it has no new run before this one",
-                            )
                 created[node.inst] = new_run.run_id
         finally:
             if batch.run_ids:

@@ -3,10 +3,11 @@ Job instances downstream of a run through dependency conditions.
 """
 
 import asyncio
+import contextlib
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
-from heapq import heappop, heappush
+from graphlib import CycleError, TopologicalSorter
 from ora import Time
 from typing import NamedTuple
 
@@ -53,7 +54,6 @@ class Node:
     runs: list[TreeRun]
     # the job's rerun value, or none if the job is unknown
     rerun: str | None
-    depth: int = 0
     # parents in the tree, starting with the tree parent
     parents: list[Instance] = field(default_factory=list)
 
@@ -87,7 +87,6 @@ class Node:
             "state": self.state.name,
             "state_reason": newest.meta.get("state_reason") if newest.state == self.state else None,
             "rerun": self.rerun,
-            "depth": self.depth,
             "parents": [_instance_to_jso(p) for p in self.parents],
         }
 
@@ -157,25 +156,16 @@ def get_creation_order(nodes: Sequence[Node]) -> list[Node]:
     """Returns `nodes` with each after its parents among them, without any in or under a cycle."""
     # work on walk order positions since instances are slow to hash
     position = {n.inst: i for i, n in enumerate(nodes)}
-    children = [[] for _ in nodes]
-    # how many parents of each node are still to be taken
-    missing = [0] * len(nodes)
-    for i, node in enumerate(nodes):
-        for parent in node.parents:
-            if parent in position:
-                children[position[parent]].append(i)
-                missing[i] += 1
-
-    # nodes with nothing missing, sorted so this starts as a heap
-    ready = [i for i, count in enumerate(missing) if not count]
+    sorter = TopologicalSorter(
+        {i: [position[p] for p in n.parents if p in position] for i, n in enumerate(nodes)}
+    )
+    # with a cycle it still gives the nodes that aren't in or under one
+    with contextlib.suppress(CycleError):
+        sorter.prepare()
     order = []
-    while ready:
-        i = heappop(ready)
-        order.append(nodes[i])
-        for child in children[i]:
-            missing[child] -= 1
-            if not missing[child]:
-                heappush(ready, child)
+    while ready := sorter.get_ready():
+        order += (nodes[i] for i in ready)
+        sorter.done(*ready)
     return order
 
 
@@ -291,21 +281,23 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
         return since <= _window_time(run) < until
 
     async def read_window(job_id: str) -> list[TreeRun]:
-        """Returns the runs of `job_id` in the schedule time window, newest first."""
-        runs, cursor = [], None
+        """Returns the runs of `job_id` in the schedule time window."""
+        # expected runs are only in the db once they start
+        runs = {r.run_id: r for r in run_store.get_expected_runs(job_id) if in_window(r)}
+        cursor = None
         while True:
-            page, cursor = run_store.query_page(
-                job_id=job_id, cursor=cursor, limit=PAGE_RUNS, limit_lookback=False, brief=True
-            )
-            runs += [r for r in page if in_window(r)]
+            page = run_store.page_briefs(job_id, cursor=cursor, limit=PAGE_RUNS)
+            for r in filter(in_window, page):
+                runs.setdefault(r.run_id, r)
             await asyncio.sleep(0)
             # lower run numbers were created earlier still, too early to be in the window
             # unless scheduled more than one horizon ahead
-            if cursor is None or page[-1].timestamp < since - horizon:
-                return runs
+            if len(page) < PAGE_RUNS or page[-1].timestamp < since - horizon:
+                return list(runs.values())
+            cursor = page[-1].run_id
 
     async def read_args(job_id: str, args: dict[str, str]) -> list[TreeRun] | None:
-        """Returns runs of `job_id` with `args`, newest first, or none if unusable."""
+        """Returns runs of `job_id` with `args`, or none if unusable."""
         try:
             # args with every param of the job can seek the index
             exact = args.keys() >= jobs.get_job(job_id).params
@@ -318,21 +310,19 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
         run_ids = run_store.get_run_ids(
             job_id, args=args if exact else None, with_args=args, limit=MAX_LOOKUP_RUNS + 1
         )
-        if run_ids is not None:
-            # expected runs aren't in the db
-            run_ids = set(run_ids) | {
-                r.run_id
-                for r in run_store.get_expected_runs(job_id)
-                if (r.inst.args == args if exact else args.items() <= r.inst.args.items())
-            }
+        # expected runs aren't in the db
+        runs = [
+            r
+            for r in run_store.get_expected_runs(job_id)
+            if (r.inst.args == args if exact else args.items() <= r.inst.args.items())
+        ]
         await asyncio.sleep(0)
-        if run_ids is None or len(run_ids) > MAX_LOOKUP_RUNS:
+        if run_ids is None or len(run_ids) + len(runs) > MAX_LOOKUP_RUNS:
             return None
-        runs = []
         for page in chunks(run_ids, PAGE_RUNS):
-            runs += run_store.query(run_ids=page, limit_lookback=False, brief=True)[1]
+            runs += run_store.get_briefs(page)
             await asyncio.sleep(0)
-        return sorted(runs, key=lambda r: run_number(r.run_id), reverse=True)
+        return runs
 
     async def load(job_id: str, args: dict[str, str] | None) -> Grouped | None:
         """Returns grouped runs of `job_id` with `args`, or in the window if `args` is none."""
@@ -343,7 +333,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
                 loaded[key] = None
             else:
                 insts, under = defaultdict(list), defaultdict(set)
-                for r in reversed(runs):
+                for r in sorted(runs, key=lambda r: run_number(r.run_id)):
                     insts[r.inst].append(r)
                 for inst, inst_runs in insts.items():
                     # runs before the window only count if none are later
@@ -361,18 +351,14 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
                 return found
         return [await load(job_id, None)]
 
-    args = run.inst.args
-    ((root_insts, _),) = await find(run.inst.job_id, [args] if args else None)
     try:
         rerun = jobs.get_job(run.inst.job_id).get_rerun(cfg)
     except LookupError:
         # the job was removed
         rerun = None
 
-    root_runs = root_insts.get(run.inst, [])
-    # a window read may miss runs so look them up by args, which is cached if already done
-    if grouped := await load(run.inst.job_id, args):
-        root_runs = grouped[0].get(run.inst, root_runs)
+    insts, _ = await load(run.inst.job_id, run.inst.args) or await load(run.inst.job_id, None)
+    root_runs = insts.get(run.inst, [])
     if run not in root_runs:
         # the run asked about is always listed
         root_runs = sorted([*root_runs, run], key=lambda r: run_number(r.run_id))
@@ -405,7 +391,7 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
                     truncated = True
                     continue
                 rerun = jobs.get_job(inst.job_id).get_rerun(cfg)
-                nodes[inst] = Node(inst, children[inst], rerun, node.depth + 1, [node.inst])
+                nodes[inst] = Node(inst, children[inst], rerun, [node.inst])
                 walk.append(nodes[inst])
                 if inst.job_id in window_jobs:
                     windowed.append(nodes[inst])

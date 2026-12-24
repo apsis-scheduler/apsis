@@ -64,8 +64,8 @@ def _split_command(command: object) -> list[str]:
 
 
 def _is_path_part(name: str) -> bool:
-    """Returns whether `name` is a single part of a path."""
-    return name not in {"", ".", ".."} and "/" not in name
+    """Returns whether `name` is a printable single part of a path."""
+    return name not in {"", ".", ".."} and "/" not in name and name.isprintable()
 
 
 def _get_env(cfg: dict, run_id: str, word: str) -> tuple[str, str, str]:
@@ -112,9 +112,7 @@ def check_changes(
         if not isinstance(name, str) or not re.fullmatch(pattern, name):
             raise RunError(f"env name {name!r} doesn't match {pattern}")
         if not _is_path_part(name):
-            raise RunError(f"env name {name!r} isn't a single path part")
-        if not name.isprintable():
-            raise RunError(f"env name {name!r} isn't printable")
+            raise RunError(f"env name {name!r} isn't a printable single path part")
         path = template.replace("{env}", name)
         record["env"] = {"from": old_name, "to": name, "from_path": word, "path": path}
     return record
@@ -153,9 +151,7 @@ def describe_changes(changes: dict) -> str:
         part = f"env {env['to']}"
         # the old name of an edited command can be any length, so leave it out
         if "command" not in changes:
-            # the old name is from the job, which may break the log line
-            old = env["from"] if env["from"].isprintable() else repr(env["from"])
-            part += f" instead of {old}"
+            part += f" instead of {env['from']}"
         parts.append(part)
     return " with " + " and ".join(parts)
 

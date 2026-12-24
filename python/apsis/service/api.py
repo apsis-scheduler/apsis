@@ -526,44 +526,34 @@ async def run_rerun(request, run_id):
         body = None
     if not isinstance(body, dict):
         return error("request body must be a JSON object", 400)
-    changes = None
-    if "changes" in body:
-        try:
+    user, changes, batch = request.ctx.user, None, None
+    try:
+        if "changes" in body:
             changes = check_changes(
-                state.cfg, run, body.pop("changes"), request.ctx.user, state.get_job_program
+                state.cfg, run, body.pop("changes"), user, state.get_job_program
             )
-        except PermissionError as exc:
-            return error(str(exc), 403)
-        except (SchemaError, RunError) as exc:
-            return error(str(exc), 400)
-        # the changes only go to the run itself
-        if body.get("rerun_root", True) is not True:
-            return error("can't rerun with changes unless rerun_root is true", 400)
-        if "downstream" not in body and (extra := body.keys() - {"rerun_root"}):
-            return error(f"unexpected keys: {' '.join(sorted(extra))}", 400)
-    if "downstream" in body:
-        try:
+            # the changes only go to the run itself
+            if body.get("rerun_root", True) is not True:
+                raise SchemaError("can't rerun with changes unless rerun_root is true")
+            if "downstream" not in body and (extra := body.keys() - {"rerun_root"}):
+                raise SchemaError(f"unexpected keys: {' '.join(sorted(extra))}")
+        if "downstream" in body:
             choice, include, rerun_root = _parse_rerun_batch(body)
             batch = await state.rerun_batch(
-                run,
-                choice,
-                include=include,
-                rerun_root=rerun_root,
-                user=request.ctx.user,
-                changes=changes,
+                run, choice, include=include, rerun_root=rerun_root, user=user, changes=changes
             )
-        except (SchemaError, RunError) as exc:
-            return error(str(exc), 400)
-        _, first = state.run_store.get(batch.run_ids[0])
-        jso = runs_to_jso(request.app, ora.now(), [first])
-        jso["show_run_id"] = first.run_id
-        jso["rerun_batch"] = batch.to_jso()
-        return response_json(jso)
-
-    new_run = await state.rerun(run, user=request.ctx.user, changes=changes)
+            _, new_run = state.run_store.get(batch.run_ids[0])
+        else:
+            new_run = await state.rerun(run, user=user, changes=changes)
+    except PermissionError as exc:
+        return error(str(exc), 403)
+    except (SchemaError, RunError) as exc:
+        return error(str(exc), 400)
     jso = runs_to_jso(request.app, ora.now(), [new_run])
     # Let UIs know to show the new run.
     jso["show_run_id"] = new_run.run_id
+    if batch is not None:
+        jso["rerun_batch"] = batch.to_jso()
     return response_json(jso)
 
 

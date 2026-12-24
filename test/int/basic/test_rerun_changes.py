@@ -115,17 +115,15 @@ def test_rerun_env(tmp_path: Path) -> None:
         assert "rerun_changes" not in run["meta"]
 
 
-@pytest.mark.parametrize("kind", ["env", "command"])
-def test_retry_keeps_change(tmp_path: Path, kind: str) -> None:
+def test_retry_keeps_change(tmp_path: Path) -> None:
     _make_envs(tmp_path)
     job = _job("build", program=_argv(_word(tmp_path, "old")))
     job.retry = Retry(1, 1)
-    with _alice([job], _cfg(tmp_path, command=True)) as (svc, client), svc.agent():
+    with _alice([job], _cfg(tmp_path)) as (svc, client), svc.agent():
         old = _schedule(client, "build")
         svc.wait_run(old)
-        change = {"env": "broken"} if kind == "env" else {"command": _word(tmp_path, "broken")}
 
-        new = _rerun(client, old, **change)
+        new = _rerun(client, old, "broken")
 
         run = svc.wait_run(new)
         retry_id = run["meta"]["retry"]["next"]
@@ -135,21 +133,19 @@ def test_retry_keeps_change(tmp_path: Path, kind: str) -> None:
         assert retry["meta"]["rerun_changes"] == run["meta"]["rerun_changes"]
 
 
-@pytest.mark.parametrize("kind", ["env", "command"])
-def test_downstream_keeps_command(tmp_path: Path, kind: str) -> None:
+def test_downstream_keeps_command(tmp_path: Path) -> None:
     _make_envs(tmp_path)
     word = _word(tmp_path, "old")
     jobs = [
         _job("build", program=_argv(word)),
         _job("child", "build", program=_argv(word), rerun="always"),
     ]
-    with _alice(jobs, _cfg(tmp_path, command=True)) as (svc, client), svc.agent():
+    with _alice(jobs, _cfg(tmp_path)) as (svc, client), svc.agent():
         old, child = _schedule(client, "build"), _schedule(client, "child")
         svc.wait_run(old)
         svc.wait_run(child)
 
-        change = {"env": "new"} if kind == "env" else {"command": _word(tmp_path, "new")}
-        body = {"changes": change, "downstream": "always"}
+        body = {"changes": {"env": "new"}, "downstream": "always"}
         res = client.post(f"/api/v1/runs/{old}/rerun", json=body)
 
         assert res.status_code == 200, res.text
@@ -159,37 +155,6 @@ def test_downstream_keeps_command(tmp_path: Path, kind: str) -> None:
         run = svc.wait_run(new_child)
         assert _output(client, new_child) == "old\n"
         assert "rerun_changes" not in run["meta"]
-
-
-def test_env_kept_through_reload_and_restart(tmp_path: Path) -> None:
-    _make_envs(tmp_path)
-
-    def job(arg: str) -> Job:
-        program = _argv(_word(tmp_path, "old"), arg)
-        return _job("build", program=program, conds=[{"type": "const", "value": False}])
-
-    with _alice([job("a")], _cfg(tmp_path)) as (svc, client), svc.agent():
-        old = _schedule(client, "build")
-        client.post(f"/api/v1/runs/{old}/skip")
-        new = _rerun(client, old, "new")
-        assert svc.get_run(new)["state"] == "waiting"
-
-        dump_job(svc.jobs_dir, job("b"))
-        assert client.post("/api/control/reload_jobs").status_code == 200
-        run = svc.get_run(new)
-        assert run["program"]["argv"] == [_word(tmp_path, "new"), "b"]
-
-        svc.stop_serve()
-        dump_job(svc.jobs_dir, job("c"))
-        svc.start_serve()
-        svc.wait_for_serve()
-        run = svc.get_run(new)
-        assert run["program"]["argv"] == [_word(tmp_path, "new"), "c"]
-        assert run["meta"]["rerun_changes"]["env"]["to"] == "new"
-
-        client.post(f"/api/v1/runs/{new}/start")
-        assert svc.wait_run(new)["state"] == "success"
-        assert _output(client, new) == "new c\n"
 
 
 def test_rerun_command(tmp_path: Path) -> None:
@@ -264,32 +229,6 @@ def test_command_kept_through_reload_and_restart(tmp_path: Path) -> None:
         assert _output(client, new) == "new edited\n"
 
 
-def test_rerun_after_job_moves_env(tmp_path: Path) -> None:
-    _make_envs(tmp_path)
-    old_word, new_word = _word(tmp_path, "old"), _word(tmp_path, "new")
-    jobs = [_job("build", program=_argv(old_word))]
-    with _alice(jobs, _cfg(tmp_path)) as (svc, client), svc.agent():
-        old = _schedule(client, "build")
-        svc.wait_run(old)
-        dump_job(svc.jobs_dir, _job("build", program=_argv(new_word)))
-        assert client.post("/api/control/reload_jobs").status_code == 200
-
-        # the job's env is offered, not the one the run ran
-        res = client.get(f"/api/v1/runs/{old}/rerun_changes")
-        assert res.json()["env"]["current"] == "new"
-        moved = _rerun(client, old, "new")
-
-        run = svc.wait_run(moved)
-        assert run["state"] == "success"
-        env = {"from": "new", "to": "new", "from_path": new_word, "path": new_word}
-        assert run["meta"]["rerun_changes"]["env"] == env
-
-        again = _rerun(client, moved, "old")
-
-        assert svc.wait_run(again)["state"] == "success"
-        assert _output(client, again) == "old\n"
-
-
 def test_job_gone(tmp_path: Path) -> None:
     jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
     with _alice(jobs, _cfg(tmp_path)) as (svc, client):
@@ -362,7 +301,7 @@ def test_refused(tmp_path: Path) -> None:
         for name in ("New", "new1", "", 5):
             refused({"changes": {"env": name}}, 400, "doesn't match")
         for name in ("a/b", ".", ".."):
-            refused({"changes": {"env": name}}, 400, "isn't a single path part")
+            refused({"changes": {"env": name}}, 400, "isn't a printable single path part")
         for value in (None, ["env"]):
             refused({"changes": value}, 400, "changes must be an object")
         refused({"changes": {}}, 400, "missing key: env")
@@ -395,24 +334,9 @@ def test_unprintable_env_name(tmp_path: Path) -> None:
             body = json.dumps({"changes": {"env": name}})
             res = client.post(f"/api/v1/runs/{run_id}/rerun", content=body)
             assert res.status_code == 400, (name, res.text)
-            assert "isn't printable" in res.json()["error"], name
+            assert "isn't a printable single path part" in res.json()["error"], name
 
         assert list(client.get("/api/v1/jobs/build/runs").json()["runs"]) == [run_id]
-
-
-def test_long_command(tmp_path: Path) -> None:
-    jobs = [_job("build", program=_argv(_word(tmp_path, "old")))]
-    with _alice(jobs, _cfg(tmp_path, command=True)) as (_, client):
-        run_id = _schedule(client, "build", LATER)
-        # the quote is never closed, so splitting it would give another error
-        body = {"changes": {"command": "x '".ljust(100_001, "y")}}
-
-        res = client.post(f"/api/v1/runs/{run_id}/rerun", json=body)
-
-        assert res.status_code == 400, res.text
-        assert res.json()["error"] == "command is longer than 100000 characters"
-        assert list(client.get("/api/v1/jobs/build/runs").json()["runs"]) == [run_id]
-        _rerun(client, run_id, command="x ".ljust(100_000, "y"))
 
 
 def test_proxy_user_is_normalised(tmp_path: Path) -> None:

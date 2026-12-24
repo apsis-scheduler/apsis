@@ -149,23 +149,16 @@ def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
 
 @pytest.mark.parametrize("flags", [[], ["--downstream", "always", "--yes"]])
-def test_rerun_env(monkeypatch: pytest.MonkeyPatch, flags: list[str]) -> None:
+@pytest.mark.parametrize("change, value", [("env", "new"), ("command", "echo 'a b'")])
+def test_rerun_change(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], change: str, value: str
+) -> None:
     sent = _fake_api(monkeypatch)
-    argv = ["apsis", "rerun", "r1", "--env", "new", "--format", "json", *flags]
+    argv = ["apsis", "rerun", "r1", f"--{change}", value, "--format", "json", *flags]
     monkeypatch.setattr("sys.argv", argv)
     apsis.cli.main()
     (body,) = sent
-    assert body["changes"] == {"env": "new"}
-
-
-@pytest.mark.parametrize("flags", [[], ["--downstream", "always", "--yes"]])
-def test_rerun_command(monkeypatch: pytest.MonkeyPatch, flags: list[str]) -> None:
-    sent = _fake_api(monkeypatch)
-    argv = ["apsis", "rerun", "r1", "--command", "echo 'a b'", "--format", "json", *flags]
-    monkeypatch.setattr("sys.argv", argv)
-    apsis.cli.main()
-    (body,) = sent
-    assert body["changes"] == {"command": "echo 'a b'"}
+    assert body["changes"] == {change: value}
 
 
 @pytest.mark.parametrize(

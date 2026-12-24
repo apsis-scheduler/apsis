@@ -139,9 +139,10 @@ The downstream tree of a run lists the job instances, a job and its args, that
 depend on it.  When a dependency passes at least one of the upstream job's args
 straight through, Apsis finds the dependent job's runs by those args, whenever
 they were scheduled.  Otherwise, such as when the dependency computes every arg
-with a template or when too many runs have those args, it only looks for
-dependents among runs in a time window.  Either way, it lists an instance's runs
-from the start of the window onward if it has any that late.  The window is the
+with a template, when too many runs have those args, or when the database hasn't
+been migrated, it only looks at runs in a time window.  Either way, it lists an
+instance's runs from the start of the window onward if it has any that late.
+The window is the
 schedule times from ``rerun.downstream.window_before`` before to
 ``rerun.downstream.window_after`` after that of the run asked about.  Both are
 durations, which default to three days and seven days.
@@ -167,9 +168,9 @@ as another released build of the code it runs.  This is off by default.
 
 ``rerun.changes.env.path`` is the first word of the commands whose env can be
 changed, with ``{env}`` exactly once where the env name goes.  It has to match
-that whole word, and the env name has to be a single part of the path.
+that whole word, and the env name has to be a printable single part of the path.
 ``rerun.changes.env.pattern`` is a regular expression that a new env name must
-match in full, and the new name has to be printable.  Give both or neither.
+match in full.  Give both or neither.
 Apsis doesn't check that the new command exists before running it.
 
 ``rerun.changes.users`` is a list of user names as ``apsis`` logs them, lowercase
@@ -183,11 +184,10 @@ it Apsis doesn't know who is asking.
     job's user and permissions.  Allow only people who may do that for every such
     job, and keep the pattern as tight as the env names allow.
 
-A new run of this kind runs its job's current command with the first word
-replaced by the path to the new env.  The env name and the command that can be
-changed come from that command, not from the run being rerun.  The new run keeps
-the change while it waits, through a jobs reload and a restart, and so do its
-automatic retries.  A plain rerun of it goes back to the job's command.
+The new run runs its job's current command, not that of the run being rerun, with
+the first word replaced by the path to the new env.  It keeps the change through
+a jobs reload and a restart, and so do its automatic retries.  A plain rerun of
+it goes back to the job's command.
 
 If the job's command no longer starts with the word that was replaced, an env
 change isn't applied.  A new run, such as a retry, then ends in error, and a
@@ -213,16 +213,12 @@ its command edited.  It is off unless the value is ``true``.
 
 The command is edited as one string and split into words the way a shell splits
 them, but no shell runs it, so ``$HOME``, ``;``, ``|``, and ``>`` are plain text.
-Templates such as ``{{ date }}`` aren't expanded either.  A newline separates
-words like a space unless it is quoted, and a backslash before a newline keeps
-the newline in the word rather than continuing the line.
+Templates such as ``{{ date }}`` aren't expanded either.
 
-The edited command replaces the job's whole command list.  Everything else about
-the run is the job's.  The change is kept and dropped as an env change is, except
-that it holds even if the job's command has changed since it was edited.  An env
-change sent with it applies to the first word of the edited command, which has to
-match ``rerun.changes.env.path``.  Turning ``rerun.changes.command`` off stops
-new edits, but runs that have one, and their retries, keep it.
+The edited command replaces the job's whole command list, and nothing else about
+the run.  The change is kept and dropped as an env change is, except that it
+holds even if the job's command changes.  An env change sent with it applies to
+the first word of the edited command.
 
 
 Schedule

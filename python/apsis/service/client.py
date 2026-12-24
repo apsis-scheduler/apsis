@@ -506,9 +506,7 @@ class Client:
           What to change on `run_id` only, such as `env`.
         """
         data = {"downstream": choice, "rerun_root": rerun_root}
-        if include is not None:
-            data["include"] = include
-        data |= nkey("changes", changes)
+        data |= nkey("include", include) | nkey("changes", changes)
         return self.__post("/api/v1/runs", run_id, "rerun", data=data)
 
     def get_rerun_batch(self, batch_id: str) -> dict:

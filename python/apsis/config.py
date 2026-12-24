@@ -75,12 +75,11 @@ def check(cfg, base_path: Path):
     if rerun_default not in RERUN_VALUES:
         raise ValueError(f"rerun.job_default must be one of {', '.join(RERUN_VALUES)}")
     set_cfg(cfg, "rerun.job_default", rerun_default)
-    _check_duration("rerun.downstream.window_before")
-    _check_duration("rerun.downstream.window_after")
     for path, default in (
         ("rerun.downstream.window_before", RERUN_WINDOW_BEFORE),
         ("rerun.downstream.window_after", RERUN_WINDOW_AFTER),
     ):
+        _check_duration(path)
         duration = get_cfg(cfg, path, default)
         if duration is None:
             set_cfg(cfg, path, default)

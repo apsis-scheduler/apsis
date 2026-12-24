@@ -641,7 +641,6 @@ class RunStore:
         args=None,
         with_args=None,
         limit_lookback=True,
-        brief: bool = False,
     ):
         """
         :param state:
@@ -656,9 +655,6 @@ class RunStore:
         :param limit_lookback:
           If True (default), applies lookback window. If False, queries all runs.
           Set to False for condition checks that need to see all active runs.
-        :param brief:
-          If true, returns a `RunBrief` for each run that isn't in memory.
-          Only with `run_ids`, `limit_lookback=False`, and no other filter.
         """
         in_memory_list, db_kwargs = self.__prepare_query(
             run_ids=run_ids,
@@ -671,12 +667,7 @@ class RunStore:
         )
         in_memory_ids = {r.run_id for r in in_memory_list}
 
-        if brief:
-            assert all(v is None for k, v in db_kwargs.items() if k != "run_ids")
-            db_runs = self.__run_db.query_briefs(db_kwargs["run_ids"] - in_memory_ids)
-        else:
-            db_runs = self.__query_run_db(**db_kwargs)
-            db_runs = [r for r in db_runs if r.run_id not in in_memory_ids]
+        db_runs = [r for r in self.__query_run_db(**db_kwargs) if r.run_id not in in_memory_ids]
 
         return now(), in_memory_list + db_runs
 
@@ -789,9 +780,19 @@ class RunStore:
             job_id=job_id, args=args, with_args=with_args, limit=limit
         )
 
+    # the db has every run that isn't expected, in its current state, and no expected ones
+
+    def get_briefs(self, run_ids: Iterable[str]) -> list[RunBrief]:
+        """Returns briefs of `run_ids` in the DB."""
+        return self.__run_db.query_briefs(run_ids)
+
+    def page_briefs(self, job_id: str, *, cursor: str | None, limit: int) -> list[RunBrief]:
+        """Returns briefs of up to `limit` DB runs of `job_id` below `cursor`, newest first."""
+        max_rowid = None if cursor is None else run_number(cursor)
+        return self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit)
+
     def get_newest_unexpected(self, inst: Instance) -> Run | None:
         """Returns the newest run of `inst` that isn't expected, or none."""
-        # the db has all of these and no expected ones
         run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args)
         return None if run_id is None else self.get(run_id)[1]
 
@@ -807,9 +808,7 @@ class RunStore:
         schedule_until: "ora.Time | str | None" = None,
         cursor: str | None = None,
         limit: int,
-        limit_lookback: bool = True,
-        brief: bool = False,
-    ) -> tuple[list["Run | RunBrief"], str | None]:
+    ) -> tuple[list["Run"], str | None]:
         """
         Returns one page of at most `limit` runs matching the filters, newest
         first, merging the in-memory mirror with the DB and deduping.
@@ -819,11 +818,6 @@ class RunStore:
 
         :param cursor:
           A run_id; the page holds only runs below it.  None starts newest.
-        :param limit_lookback:
-          If True (default), applies lookback window. If False, queries all runs.
-        :param brief:
-          If true, returns a `RunBrief` for each run that isn't in memory.
-          Only with `job_id`, `limit_lookback=False`, and no other filter.
         :return:
           `runs, next_cursor` where `runs` holds at most `limit` runs newest
           first and `next_cursor` is the run_id for the next page, or None on
@@ -836,7 +830,7 @@ class RunStore:
             since=since,
             args=None,
             with_args=with_args,
-            limit_lookback=limit_lookback,
+            limit_lookback=True,
             schedule_since=schedule_since,
             schedule_until=schedule_until,
         )
@@ -850,19 +844,17 @@ class RunStore:
         in_memory_ids = {r.run_id for r in in_memory_list}
 
         # limit+1 detects a further page, and drop db rows already held in memory
-        if brief:
-            assert all(v is None for k, v in db_kwargs.items() if k != "job_id")
-            assert schedule_since is None and schedule_until is None
-            rows = self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit + 1)
-        else:
-            rows = self.__run_db.query_paged(
+        db_page = [
+            r
+            for r in self.__run_db.query_paged(
                 **db_kwargs,
                 schedule_since=schedule_since,
                 schedule_until=schedule_until,
                 max_rowid=max_rowid,
                 limit=limit + 1,
             )
-        db_page = [r for r in rows if r.run_id not in in_memory_ids]
+            if r.run_id not in in_memory_ids
+        ]
 
         merged = sorted(in_memory_list + db_page, key=lambda r: run_number(r.run_id), reverse=True)
         page = merged[:limit]

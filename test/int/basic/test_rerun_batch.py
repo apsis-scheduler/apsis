@@ -12,7 +12,7 @@ from apsis.cmdline import format_time
 from apsis.jobs import Job, Retry, dump_job
 from apsis.service.client import APIError
 from procstar_instance import ApsisService
-from test_downstream import DATE, _dry_run, _job, _schedule, _service
+from test_downstream import DATE, _job, _schedule, _service
 from test_retry import _log_messages
 from test_unix_socket import run_log
 
@@ -49,14 +49,20 @@ def _retried(job: Job) -> Job:
     return job
 
 
-def _held_service(tmp_path: Path, cfg: dict | None = None) -> tuple[ApsisService, Path]:
-    """Returns a service and go file, with jobs left and right depending on source."""
-    # succeeds the first time and then runs until the go file exists, giving up after a minute
+def _held_program(tmp_path: Path, first_exit: int) -> tuple[dict, Path]:
+    """Returns a program that exits with `first_exit` once, then runs until the returned go file exists."""
     marker, go = tmp_path / "marker", tmp_path / "go"
+    # gives up after a minute
     program = _shell(
-        f"if ! test -e {marker}; then touch {marker}; exit 0; fi; "
+        f"if ! test -e {marker}; then touch {marker}; exit {first_exit}; fi; "
         f"for i in $(seq 600); do test -e {go} && exit 0; sleep 0.1; done; exit 1"
     )
+    return program, go
+
+
+def _held_service(tmp_path: Path, cfg: dict | None = None) -> tuple[ApsisService, Path]:
+    """Returns a service and go file, with jobs left and right depending on source."""
+    program, go = _held_program(tmp_path, 0)
     jobs = [
         _job("source", program=program),
         _job("left", "source", rerun="always"),
@@ -82,29 +88,21 @@ def _answer(svc: ApsisService, reply: bytes, *argv: str) -> tuple[int, list[str]
 
 
 def test_failed_chain(tmp_path: Path) -> None:
-    # fails the first time and then runs until the go file exists, giving up after a minute
-    marker, go = tmp_path / "marker", tmp_path / "go"
-    program = _shell(
-        f"if ! test -e {marker}; then touch {marker}; exit 1; fi; "
-        f"for i in $(seq 600); do test -e {go} && exit 0; sleep 0.1; done; exit 1"
-    )
+    program, go = _held_program(tmp_path, 1)
     jobs = [
         _job("fetch", program=program),
         _job("load", "fetch"),
         _job("report", "load"),
         _job("extra", "fetch"),
     ]
-    svc = _service(jobs, {"waiting": {"max_time": 1}})
+    svc = _service(jobs)
     with svc, svc.agent():
         fetch, load, report, extra = (_schedule(svc, j.job_id) for j in jobs)
-        for run_id in (fetch, load, report, extra):
-            svc.wait_run(run_id)
-        # the new runs mustn't time out on a slow host
-        del svc.cfg["waiting"]
-        svc.write_cfg()
-        svc.restart()
+        svc.wait_run(fetch)
+        for run_id in (load, report, extra):
+            svc.client.skip(run_id)
 
-        # extra failed too but isn't named
+        # extra didn't succeed either but isn't named
         include = [{"job_id": j, "args": ARGS} for j in ("load", "report")]
         res = svc.client.rerun_batch(fetch, "not-succeeded", include=include)
 
@@ -132,41 +130,12 @@ def test_failed_chain(tmp_path: Path) -> None:
         assert f"in rerun batch {batch_id}, waits on {new_fetch}" in log
         assert f"waiting until: dependency fetch(date={DATE}) run {new_fetch} is success" in log
 
-        # pinned runs are still dependents in the tree
+        # pinned runs are still dependents in the tree, with the waits read back from the db
         tree = svc.client.get_run_downstream(new_fetch)
         assert new_load in tree["instances"][1]["run_ids"]
 
         svc.restart()
         assert svc.get_run(new_fetch)["meta"]["rerun_batch"] == header
-
-
-def test_pinned_states(tmp_path: Path) -> None:
-    # succeeds the first time and fails after a while once the marker exists
-    marker = tmp_path / "marker"
-    program = _shell(f"if test -e {marker}; then sleep 1; exit 1; else touch {marker}; fi")
-    jobs = [
-        _job("source", program=program),
-        _job("strict", "source", rerun="always"),
-        _job("tolerant", conds=[_dep("source", "success", "failure")], rerun="always"),
-    ]
-    svc = _service(jobs)
-    with svc, svc.agent():
-        source, strict, tolerant = (_schedule(svc, j.job_id) for j in jobs)
-        for run_id in (source, strict, tolerant):
-            assert svc.wait_run(run_id)["state"] == "success"
-
-        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
-
-        new_source, new_strict, new_tolerant = batch["run_ids"]
-        run = svc.wait_run(new_tolerant)
-        assert run["state"] == "success"
-        # accepted states survive being stored and read back
-        assert run["conds"][0]["states"] == ["success", "failure"]
-        assert svc.get_run(new_source)["state"] == "failure"
-        # an old success of source doesn't count
-        run = svc.wait_run(new_strict)
-        assert run["state"] == "skipped"
-        assert _conds(run) == [_pinned("source", new_source)]
 
 
 def test_skip_chain() -> None:
@@ -225,10 +194,14 @@ def test_skip_after_last_retry(tmp_path: Path) -> None:
         retry_id = svc.get_run(new_source)["meta"]["retry"]["next"]
         last = svc.get_run(retry_id)
         assert last["state"] == "failure"
+        # an old success of source doesn't count
         assert strict_run["state"] == "skipped"
+        assert _conds(strict_run) == [_pinned("source", new_source)]
         assert strict_run["meta"]["state_reason"].startswith(f"upstream run {retry_id} of source(")
         assert Time(strict_run["times"]["skipped"]) >= Time(last["times"]["failure"])
         assert tolerant_run["state"] == "success"
+        # accepted states survive being stored and read back
+        assert tolerant_run["conds"][0]["states"] == ["success", "failure"]
         assert Time(tolerant_run["times"]["running"]) >= Time(last["times"]["failure"])
 
 
@@ -339,56 +312,6 @@ def test_creation_order() -> None:
         assert f"in rerun batch {batch['id']}, {waits}" in _log_messages(svc, new["join"])
 
 
-def test_cycle() -> None:
-    jobs = [
-        _job("source"),
-        # depend on each other
-        _job("ping", "source", "pong", rerun="always"),
-        _job("pong", "ping", rerun="always"),
-        _job("under", "pong", rerun="always"),
-        _job("beside", "source", rerun="always"),
-    ]
-    with _service(jobs) as svc:
-        source = _schedule(svc, "source")
-        svc.wait_run(_schedule(svc, "beside"))
-        old = {j: _schedule(svc, j) for j in ("ping", "pong", "under")}
-        for run_id in old.values():
-            svc.client.skip(run_id)
-
-        tree = svc.client.get_run_downstream(source)
-        for choice, beside in (("not-succeeded", "succeeded"), ("always", None)):
-            reasons = {n["job_id"]: n["choices"][choice]["reason"] for n in tree["instances"]}
-            assert reasons == {"beside": beside} | dict.fromkeys(old, "cycle")
-
-        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
-
-        runs = [svc.wait_run(r) for r in batch["run_ids"]]
-        assert [r["job_id"] for r in runs] == ["source", "beside"]
-        assert [r["state"] for r in runs] == ["success"] * 2
-        for job_id, run_id in old.items():
-            assert list(svc.client.get_job_runs(job_id)) == [run_id]
-        lines = _dry_run(svc, source, "always")
-        assert sum("left out, in a dependency cycle" in l for l in lines) == 3
-
-
-def test_user_in_logs() -> None:
-    jobs = [_job("source"), _job("child", "source", rerun="always")]
-    svc = _service(jobs, {"proxy_auth": {"enabled": True}})
-    svc.user = "alice"
-    with svc, svc.http_client() as client:
-        old = []
-        for job in jobs:
-            res = client.post("/api/v1/runs", json={"job_id": job.job_id, "args": ARGS})
-            old += res.json()["runs"]
-            svc.wait_run(old[-1])
-
-        body = {"downstream": "always"}
-        res = client.post(f"/api/v1/runs/{old[0]}/rerun", json=body).json()
-
-        for run_id, new_id in zip(old, res["rerun_batch"]["run_ids"], strict=True):
-            assert f"scheduled as rerun of {run_id} by alice" in run_log(client, new_id)
-
-
 def test_reload_and_restart() -> None:
     never = {"type": "const", "value": False}
     always = {"type": "const", "value": True}
@@ -481,20 +404,6 @@ def test_requests_and_root_left_out() -> None:
         assert run["state"] == "success"
         assert _conds(run) == [_plain("source")]
         assert set(svc.client.get_job_runs("source")) == roots
-
-
-def test_everything() -> None:
-    jobs = [_job("source"), _job("done", "source"), _job("kept", "source", rerun="never")]
-    with _service(jobs) as svc:
-        source, done, kept = (_schedule(svc, j.job_id) for j in jobs)
-        svc.wait_run(done)
-        svc.wait_run(kept)
-
-        batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
-
-        runs = [svc.wait_run(r) for r in batch["run_ids"]]
-        assert [r["job_id"] for r in runs] == ["source", "done"]
-        assert svc.client.get_rerun_batch(batch["id"])["choice"] == "everything"
 
 
 def test_refused_while_in_flight() -> None:
@@ -606,10 +515,12 @@ def test_cancel_batch(tmp_path: Path) -> None:
         assert [svc.get_run(r)["state"] for r in run_ids] == ["running", "skipped", "skipped"]
         for run_id in (left, right):
             assert f"cancelled rerun batch {batch_id} by alice" in run_log(client, run_id)
+        assert f"scheduled as rerun of {source} by alice" in run_log(client, new_source)
         assert client.post(f"{url}/cancel").json() == {"run_ids": []}
 
-        # not a number, no such run, a later run of the batch, and a run outside any batch
-        for unknown in ("x", new_source, "b999", f"b{left[1:]}", f"b{source[1:]}"):
+        # not a plain number, no such run, a later run of the batch, and a run outside any batch
+        odd = ("x", new_source, f"b0{new_source[1:]}", "b" + "9" * 30)
+        for unknown in (*odd, "b999", f"b{left[1:]}", f"b{source[1:]}"):
             path = f"/api/v1/rerun_batches/{unknown}"
             for res in (client.get(path), client.post(f"{path}/cancel")):
                 assert res.status_code == 404

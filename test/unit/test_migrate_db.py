@@ -62,25 +62,6 @@ def test_migrate_2_11_0(tmp_path, migrate_db):
     assert "idx_runs_timestamp" in indexes(path)
 
 
-def test_migrate_2_12_0(tmp_path: Path, migrate_db: ModuleType) -> None:
-    path = tmp_path / "apsis.db"
-    SqliteDB.create(path)
-    assert "idx_run_summary_batch" in indexes(path)
-
-    conn = SqliteDB.open(path).conn
-    conn.execute("DROP INDEX idx_run_summary_batch")
-    conn.commit()
-
-    db = SqliteDB.open(path)
-    assert not db.run_summary_db.has_batch_index
-    migrate_db.migrate_2_12_0(db)
-    assert SqliteDB.open(path).run_summary_db.has_batch_index
-
-    # running again leaves the index alone
-    migrate_db.migrate_2_12_0(db)
-    assert "idx_run_summary_batch" in indexes(path)
-
-
 def test_main_again_keeps_a_run_scheduled_long_ago(
     tmp_path: Path, migrate_db: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

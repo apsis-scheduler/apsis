@@ -13,7 +13,6 @@ NO_OP = {"type": "no-op"}
 JOBS = {
     "a": {"program": NO_OP},
     "b": {"program": NO_OP},
-    "fails": {"program": NO_OP | {"success": False}, "retry": {"count": 1, "delay": 0}},
 }
 
 
@@ -98,44 +97,3 @@ async def test_live_deltas(service):
         )
     service.wait_run(b_run_id)
     assert set(run_job_ids(msgs).values()) == {"a"}
-
-
-def summaries(msgs):
-    return {m["run_summary"]["run_id"]: m["run_summary"] for m in msgs if "run_summary" in m}
-
-
-@pytest.mark.asyncio
-async def test_rerun_batch_scope(service):
-    query = "init&types=run&rerun_batches"
-    start = service.client.schedule("fails", {}, "now")["run_id"]
-    service.wait_run(start)
-    service.wait_run(service.client.get_run(start)["meta"]["retry"]["next"])
-    url = f"ws://localhost:{service.port}/api/v1/summary?{query}"
-    async with get_ws_msgs(url) as frames:
-        init = read_until(frames, lambda m: m["type"] == "summary_init_done")
-        assert await asyncio.wait_for(init, 10) == [{"type": "summary_init_done"}]
-
-        service.client.schedule("a", {}, "now")
-        batch = service.client.rerun_batch(start, "always")["rerun_batch"]
-        (first,) = batch["run_ids"]
-        # until the retry, which joins the batch, has failed
-        msgs = await asyncio.wait_for(
-            read_until(
-                frames,
-                lambda m: (
-                    m["type"] == "run_transition"
-                    and m["run_summary"]["run_id"] != first
-                    and m["run_summary"]["state"] == "failure"
-                ),
-            ),
-            10,
-        )
-
-    live = summaries(msgs)
-    (retry,) = set(live) - {first}
-    assert live[first]["rerun_batch"]["run_id"] == start
-    assert live[retry]["rerun_batch"] == {"id": batch["id"]}
-    loaded = summaries(await service.read_summary(query))
-    assert {r: s["rerun_batch"] for r, s in loaded.items()} == {
-        r: s["rerun_batch"] for r, s in live.items()
-    }

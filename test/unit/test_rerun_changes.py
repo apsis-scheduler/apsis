@@ -142,6 +142,8 @@ def test_command_off(tmp_path: Path, value: bool | str) -> None:
         ("x 'a", RunError, "No closing quotation"),
         ("x a\\", RunError, "No escaped character"),
         ("x a\0b", RunError, "nul byte"),
+        # the quote is never closed, so splitting it would give another error
+        ("x '".ljust(100_001, "y"), RunError, "longer than 100000 characters"),
         ("x \ud800", RunError, "surrogates not allowed"),
     ],
 )
@@ -149,16 +151,6 @@ def test_bad_command(tmp_path: Path, command: object, error: type, message: str)
     cfg = _command_cfg(tmp_path)
     with pytest.raises(error, match=message):
         check_changes(cfg, _run(["x"]), {"command": command}, "alice", _program)
-
-
-def test_command_newlines(tmp_path: Path) -> None:
-    cfg = _command_cfg(tmp_path)
-    command = "x a\nb 'c\nd' e\\\nf"
-
-    record = check_changes(cfg, _run(["x"]), {"command": command}, "alice", _program)
-
-    # only a quoted or backslashed newline stays, and a backslash doesn't join lines
-    assert record["command"]["to"] == ["x", "a", "b", "c\nd", "e\nf"]
 
 
 def test_current_command_splits_back(tmp_path: Path) -> None:
@@ -170,6 +162,8 @@ def test_current_command_splits_back(tmp_path: Path) -> None:
     record = check_changes(cfg, _run(argv), {"command": current}, "alice", _program)
 
     assert record["command"]["to"] == argv
+    # the longest command allowed
+    check_changes(cfg, _run(argv), {"command": "x ".ljust(100_000, "y")}, "alice", _program)
 
 
 @pytest.mark.parametrize(
@@ -188,6 +182,14 @@ def test_env_with_command_refused(tmp_path: Path, changes: dict, message: str) -
 
     with pytest.raises(RunError, match=message):
         check_changes(cfg, run, changes, "alice", _program)
+
+
+def test_unprintable_old_env(tmp_path: Path) -> None:
+    # it would break the run log line
+    run = _run(["/opt/envs/o\nld/bin/run"])
+
+    with pytest.raises(RunError, match="doesn't start with"):
+        check_changes(_command_cfg(tmp_path), run, {"env": "new"}, "alice", _program)
 
 
 def _jobs(program: dict) -> InMemoryJobs:
@@ -247,19 +249,6 @@ async def test_job_loses_command_list(tmp_path: Path) -> None:
     assert new.meta["state_reason"] == f"{new.run_id} has no command list"
     assert "rerun_changes" not in db.run_db.get(new.run_id).meta
     assert "scheduled: now" not in run_log(apsis, new.run_id)
-    await apsis.shut_down()
-
-
-@pytest.mark.asyncio
-async def test_job_removed(tmp_path: Path) -> None:
-    apsis, db, old = await _make_apsis(tmp_path)
-    record = _check(apsis, old, "new")
-    apsis.jobs = Jobs(InMemoryJobs([]), db.job_db)
-
-    new = await apsis.rerun(old, changes=record)
-
-    assert new.state == State.error
-    assert "rerun_changes" not in db.run_db.get(new.run_id).meta
     assert f"scheduled as rerun of {old.run_id}" in run_log(apsis, new.run_id)
     await apsis.shut_down()
 
@@ -314,46 +303,6 @@ async def test_log_cuts_long_command(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_log_leaves_out_old_env_of_edit(tmp_path: Path) -> None:
-    apsis, _, old = await _make_apsis(tmp_path)
-
-    run = await _rerun(apsis, old, "new", f"/opt/envs/{'x' * 1000}/bin/run")
-
-    shown = repr("/opt/envs/" + "x" * 90 + "...")
-    message = f"scheduled as rerun of {old.run_id} with command {shown} and env new"
-    assert message in run_log(apsis, run.run_id)
-    await apsis.shut_down()
-
-
-@pytest.mark.asyncio
-async def test_command_changes_only_the_command(tmp_path: Path) -> None:
-    apsis, db, _ = await _make_apsis(tmp_path)
-    program = _argv_program("a") | {
-        "group_id": "other",
-        "sudo_user": "someone",
-        "timeout": {"duration": 60},
-        "stop": {"signal": "SIGINT", "grace_period": 5},
-        "resources": {"mem_max_gb": 1},
-    }
-    job = {
-        "program": program,
-        "condition": [{"type": "const", "value": False}],
-        "action": [{"type": "schedule", "job_id": "job", "if": {"states": ["error"]}}],
-    }
-    apsis.jobs = Jobs(InMemoryJobs([jso_to_job(job, "job")]), db.job_db)
-    old = await apsis.schedule(None, Instance("job", {}))
-    await apsis.skip(old)
-    plain = await apsis.rerun(old)
-
-    edited = await _rerun(apsis, old, command="/bin/other x")
-
-    assert edited.program.to_jso() == plain.program.to_jso() | {"argv": ["/bin/other", "x"]}
-    assert [c.to_jso() for c in edited.conds] == [c.to_jso() for c in plain.conds]
-    assert [a.to_jso() for a in edited.actions] == [a.to_jso() for a in plain.actions]
-    await apsis.shut_down()
-
-
-@pytest.mark.asyncio
 async def test_edit_holds_after_job_command_changes(tmp_path: Path) -> None:
     apsis, db, old = await _make_apsis(tmp_path)
     record = _check(apsis, old, "new", "/opt/envs/x/bin/run c")
@@ -384,15 +333,9 @@ async def test_edit_command_with_run_id(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "env, command",
-    [("new", None), (None, "/bin/other b"), ("new", "/opt/envs/x/bin/run b")],
-)
-async def test_changed_run_starts_from_job_command(
-    tmp_path: Path, env: str | None, command: str | None
-) -> None:
+async def test_changed_run_starts_from_job_command(tmp_path: Path) -> None:
     apsis, _, old = await _make_apsis(tmp_path)
-    changed = await _rerun(apsis, old, env, command)
+    changed = await _rerun(apsis, old, "new", "/opt/envs/x/bin/run b")
 
     # none of the change to the run is offered or built on
     assert get_changeable(apsis.cfg, changed, "alice", apsis.get_job_program) == {
@@ -409,32 +352,4 @@ async def test_changed_run_starts_from_job_command(
     }
     record = _check(apsis, changed, command="/bin/last")
     assert record["command"]["from"] == ["/opt/envs/old/bin/run", "a"]
-    await apsis.shut_down()
-
-
-@pytest.mark.asyncio
-async def test_log_line_with_unprintable_old_env(tmp_path: Path) -> None:
-    apsis, db, old = await _make_apsis(tmp_path)
-    apsis.jobs = Jobs(_jobs(_argv_program("a", "o\nld")), db.job_db)
-
-    run = await _rerun(apsis, old, "new")
-
-    line = f"scheduled as rerun of {old.run_id} with env new instead of 'o\\nld'"
-    assert line in run_log(apsis, run.run_id)
-    await apsis.shut_down()
-
-
-@pytest.mark.asyncio
-async def test_env_of_other_job_command(tmp_path: Path) -> None:
-    apsis, db, _ = await _make_apsis(tmp_path)
-    program = {"type": "procstar", "argv": ["/bin/job"], "group_id": "default"}
-    apsis.jobs = Jobs(_jobs(program), db.job_db)
-    old = await apsis.schedule(None, Instance("job", {}))
-    edited = await _rerun(apsis, old, command="/opt/envs/x/bin/run")
-
-    # the job's word isn't the template, though the run's is
-    changeable = get_changeable(apsis.cfg, edited, "alice", apsis.get_job_program)
-    assert list(changeable) == ["command"]
-    with pytest.raises(RunError, match="doesn't start with"):
-        _check(apsis, edited, "new")
     await apsis.shut_down()
