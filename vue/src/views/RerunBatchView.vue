@@ -4,7 +4,7 @@ div
     div.title
       | Rerun batch {{ batch_id }}
     div.subhead
-      | {{ CHOICE_NAMES[batch.choice] || 'reran dependents' }} of&nbsp;
+      | {{ CHOICE_NAMES[batch.choice] }} of&nbsp;
       Run(:run-id="batch.run_id")
       | , started&nbsp;
       Timestamp(:time="batch.time")
@@ -19,18 +19,18 @@ div
         | Rerun failed
 
     div.skipped(v-if="skipped !== null") Skipped {{ skipped }} {{ skipped === 1 ? 'run' : 'runs' }}.
-    div.left-alone(v-if="leftAlone !== null")
-      | {{ leftAlone }} {{ leftAlone === '1' ? 'instance was' : 'instances were' }}
-      | left alone since {{ leftAlone === '1' ? 'it' : 'they' }} changed.
+    div.left-alone(v-if="leftAlone > 0")
+      | {{ leftAlone }} {{ leftAlone === 1 ? 'instance was' : 'instances were' }}
+      | left alone since {{ leftAlone === 1 ? 'it' : 'they' }} changed.
 
     Frame(title="Runs")
       RunTree(:rows="rows")
         template(slot="row" slot-scope="{ row }")
-          div.run-row
+          div.run-row.row-centered
             Run(:run-id="row.key")
             div.job.wrap-job
               JobWithArgs(:job-id="row.job_id" :args="row.run.args")
-              span.also(v-if="row.others.length > 0") also waits on {{ row.others.join(', ') }}
+              span.also.muted(v-if="row.others.length > 0") also waits on {{ row.others.join(', ') }}
             State.state(:state="row.run.state" name)
 
   div.error-message(v-else-if="batch === undefined") No such rerun batch.
@@ -106,8 +106,7 @@ export default {
   computed: {
     // number of instances the rerun which started this batch left alone, from the query
     leftAlone() {
-      const changed = String(this.$route.query.changed)
-      return /^[1-9][0-9]*$/.test(changed) ? changed : null
+      return Number(this.$route.query.changed)
     },
 
     // true while another read may show something new
@@ -162,86 +161,70 @@ export default {
 
     initBatch() {
       this.stopReading()
-      // state of reading this batch, replaced when the page moves to another
-      this.poll = {timer: null, reading: false, again: false, readingRun: false}
-      this.batch = null
-      this.confirming = false
-      this.cancelling = false
-      this.skipped = null
-      this.rerunRun = null
+      // replaced when the page moves to another batch, which drops the replies in flight
+      this.page = {}
+      Object.assign(this.$data, this.$options.data())
       setTitle(this.batch_id, 'rerun batch')
       this.readBatch()
     },
 
     stopReading() {
-      if (this.poll)
-        window.clearTimeout(this.poll.timer)
-      this.poll = null
+      window.clearTimeout(this.timer)
+      this.page = null
     },
 
-    readBatch() {
-      const poll = this.poll
-      window.clearTimeout(poll.timer)
-      if (poll.reading) {
-        // the reply in flight may be older than a cancel, so read again after it
-        poll.again = true
-        return
+    /**
+     * Calls `use` with the JSON reply of a request, or shows the error, unless the page moved on.
+     *
+     * @param {URL} url
+     * @param {Object} options - for `fetch`
+     * @param {function(Object): void} use
+     * @param {function(): void} [missing] - called on a 404 instead of showing the error
+     * @returns {Promise<void>}
+     */
+    async request(url, options, use, missing) {
+      const page = this.page
+      try {
+        const response = await fetch(url, options)
+        const reply = await (response.ok ? response.json() : response.text())
+        if (page !== this.page)
+          return
+        if (response.ok)
+          use(reply)
+        else if (response.status === 404 && missing)
+          missing()
+        else
+          store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + reply)
       }
-      poll.reading = true
-
-      const url = api.getRerunBatchUrl(this.batch_id)
-      fetch(url)
-        .then(async (response) => {
-          const reply = response.ok ? await response.json() : await response.text()
-          // drop the reply if the page moved on or closed
-          if (poll !== this.poll)
-            return
-          if (response.ok)
-            this.batch = Object.freeze(reply)
-          else if (response.status === 404)
-            this.batch = undefined
-          else
-            store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + reply)
-        })
-        .catch(err => {
-          if (poll === this.poll)
-            store.state.errors.push('fetch ' + url + ' ' + err)
-        })
-        .then(() => {
-          poll.reading = false
-          if (poll !== this.poll)
-            return
-          if (poll.again) {
-            poll.again = false
-            this.readBatch()
-          }
-          else if (this.unfinished)
-            poll.timer = window.setTimeout(() => this.readBatch(), POLL_INTERVAL)
-        })
+      catch (err) {
+        if (page === this.page)
+          store.state.errors.push('fetch ' + url + ' ' + err)
+      }
     },
 
-    cancelBatch() {
+    async readBatch() {
+      const page = this.page
+      window.clearTimeout(this.timer)
+      await this.request(api.getRerunBatchUrl(this.batch_id), {},
+        batch => { this.batch = Object.freeze(batch) },
+        () => { this.batch = undefined })
+      if (page === this.page && this.unfinished) {
+        // another read may have set one meanwhile
+        window.clearTimeout(this.timer)
+        this.timer = window.setTimeout(this.readBatch, POLL_INTERVAL)
+      }
+    },
+
+    async cancelBatch() {
       this.closeModal()
-      const poll = this.poll
-      const url = api.getRerunBatchCancelUrl(this.batch_id)
+      const page = this.page
       this.cancelling = true
-      fetch(url, {method: 'POST'})
-        .then(async (response) => {
-          if (!response.ok) {
-            store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + await response.text())
-            return
-          }
-          const { run_ids } = await response.json()
-          if (poll !== this.poll)
-            return
-          this.skipped = run_ids.length
-          this.readBatch()
-        })
-        .catch(err => { store.state.errors.push('fetch ' + url + ' ' + err) })
-        .then(() => {
-          if (poll === this.poll)
-            this.cancelling = false
-        })
+      await this.request(api.getRerunBatchCancelUrl(this.batch_id), {method: 'POST'}, ({ run_ids }) => {
+        this.skipped = run_ids.length
+        this.readBatch()
+      })
+      if (page === this.page)
+        this.cancelling = false
     },
 
     /**
@@ -250,30 +233,16 @@ export default {
      * @returns {void}
      */
     openRerunPanel() {
-      const poll = this.poll
-      if (poll.readingRun || this.rerunRun)
+      const page = this.page
+      if (page.readingRun || this.rerunRun)
         return
-      const run_id = this.batch.run_id
-      const url = api.getRunUrl(run_id)
-      poll.readingRun = true
-      fetch(url)
-        .then(async (response) => {
-          const reply = response.ok ? await response.json() : await response.text()
-          if (poll !== this.poll)
-            return
-          if (response.ok) {
-            const start = reply.runs[run_id]
-            // the tree of the batch's own run takes in the runs of the batch
-            this.rerunRun = Object.freeze(this.lastRuns.get(instanceKey(start)) || start)
-          }
-          else
-            store.state.errors.push('fetch ' + url + ' ' + response.status + ' ' + reply)
-        })
-        .catch(err => {
-          if (poll === this.poll)
-            store.state.errors.push('fetch ' + url + ' ' + err)
-        })
-        .then(() => { poll.readingRun = false })
+      page.readingRun = true
+      const { run_id } = this.batch
+      this.request(api.getRunUrl(run_id), {}, ({ runs }) => {
+        const start = runs[run_id]
+        // the tree of the batch's own run takes in the runs of the batch
+        this.rerunRun = Object.freeze(this.lastRuns.get(instanceKey(start)) || start)
+      }).then(() => { page.readingRun = false })
     },
 
     /**
@@ -305,8 +274,6 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-@import '@/styles/vars.scss';
-
 .title {
   margin-bottom: 0.5rem;
 }
@@ -335,8 +302,6 @@ export default {
 }
 
 .run-row {
-  display: flex;
-  align-items: center;
   gap: 2ch;
 
   .job {
@@ -346,8 +311,6 @@ export default {
 
   .also {
     margin-left: 2ch;
-    font-size: 85%;
-    color: $global-light-color;
   }
 
   .state {

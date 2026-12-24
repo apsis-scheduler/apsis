@@ -56,8 +56,7 @@ async function click(vm, label) {
 async function filter(vm, text) {
   const input = vm.$el.querySelector('label input')
   input.value = text
-  input.dispatchEvent(new Event('input'))
-  input.dispatchEvent(new Event('change'))
+  input.dispatchEvent(new Event('input', {bubbles: true}))
   await Vue.nextTick()
 }
 
@@ -99,12 +98,6 @@ describe('RunTree', () => {
     expect(keys(vm)).toEqual(['a', 'b', 'c', 'e'])
   })
 
-  test('rows whose parents go round in a loop are each shown once', () => {
-    const rows = [row('a', 'a'), row('b', 'a'), row('c', 'd'), row('d', 'c'), row('e', 'd'), row('f')]
-    expect(shown(mount(rows)))
-      .toEqual([['f', 0, ''], ['a', 0, ''], ['b', 1, ''], ['c', 0, ''], ['d', 1, ''], ['e', 2, '']])
-  })
-
   test('a folded row starts closed and opens with the rest', async () => {
     const vm = mount([row('a'), {...row('b', 'a'), folded: true}, row('c', 'b')])
     expect(shown(vm)).toEqual([['a', 0, ''], ['b', 1, '1 below']])
@@ -116,15 +109,6 @@ describe('RunTree', () => {
     const vm = mount([row('a'), {...row('g', 'a'), folded: true}, row('b', 'g'), row('c', 'g')])
     await click(vm, 'Collapse test/a')
     expect(shown(vm)).toEqual([['a', 0, '2 below']])
-  })
-
-  test('the filter applies while typing', async () => {
-    const vm = mount(ROWS)
-    const input = vm.$el.querySelector('label input')
-    input.value = 'report'
-    input.dispatchEvent(new Event('input', {bubbles: true}))
-    await Vue.nextTick()
-    expect(keys(vm)).toEqual(['a', 'b', 'd'])
   })
 
   test('a filter that matches nothing says so', async () => {

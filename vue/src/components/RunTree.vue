@@ -24,12 +24,12 @@ div.tree
       span.toggle(v-else)
       div.content
         slot(name="row" :row="item.row" :open="item.open")
-      span.below {{ item.open ? '' : item.below + ' below' }}
+      span.below.muted {{ item.open ? '' : item.below + ' below' }}
 
 </template>
 
 <script>
-import { fromPairs, groupBy, some, sumBy } from 'lodash'
+import { fromPairs, groupBy, map, some, sumBy } from 'lodash'
 
 import TriangleIcon from '@/components/icons/TriangleIcon'
 import SearchInput from '@/components/SearchInput'
@@ -74,11 +74,9 @@ export default {
       const keys = new Set(this.rows.map(row => row.key))
       const children = groupBy(this.rows, row => keys.has(row.parent) ? row.parent : '')
       const words = this.filter.toLowerCase().split(' ')
-      const visited = new Set()
 
       const toNode = row => {
-        visited.add(row.key)
-        const nodes = (children[row.key] || []).filter(child => !visited.has(child.key)).map(toNode)
+        const nodes = map(children[row.key], toNode)
         return {
           row,
           children: nodes,
@@ -87,12 +85,7 @@ export default {
         }
       }
 
-      const top = (children[''] || []).map(toNode)
-      // rows whose parents go round in a loop aren't reached from the top
-      for (const row of this.rows)
-        if (!visited.has(row.key))
-          top.push(toNode(row))
-      return top
+      return map(children[''], toNode)
     },
 
     // rows to show in order
@@ -190,7 +183,5 @@ li {
   flex: none;
   width: 12ch;
   text-align: right;
-  font-size: 85%;
-  color: $global-light-color;
 }
 </style>

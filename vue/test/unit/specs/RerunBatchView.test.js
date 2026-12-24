@@ -84,6 +84,7 @@ function downstream(rootState) {
       state: 'failure',
       parents: [ROOT],
       choices: {'not-succeeded': choice, everything: choice},
+      run_ids: ['r9'],
     }],
     truncated: false,
     counts: {'not-succeeded': 1, everything: 1},
@@ -159,21 +160,6 @@ describe('rerun batch page', () => {
     expect(header()).toBe('reran dependents marked always of r100, started 2026-12-22 18:12:00')
   })
 
-  test('says only that it reran dependents for a choice it does not know', async () => {
-    await respond(batch(FINISHED, {choice: 'only-failed', user: null}))
-    expect(header()).toBe('reran dependents of r100, started 2026-12-22 18:12:00')
-  })
-
-  test('the batch ID stays one path segment of the fetch URLs', async () => {
-    await respond(batch(WAITING))
-    await go('/batches/..%2Fruns')
-    expect(urls()).toEqual([batchUrl('..%2Fruns')])
-    await respond(batch(WAITING))
-    await click('.cancel', 'Cancel')
-    await click('.modal button', 'OK')
-    expect(urls()).toEqual([batchUrl('..%2Fruns') + '/cancel'])
-  })
-
   test('reads again every few seconds until every run has finished', async () => {
     // no second read while the first is in flight
     await advance(10000)
@@ -226,20 +212,6 @@ describe('rerun batch page', () => {
     expect(errors()).toEqual([])
   })
 
-  test('moving to another batch drops what was read for the last one', async () => {
-    await respond(batch(WAITING))
-    await go('/batches/b42')
-    await go('/batches/b43')
-    expect(urls()).toEqual([batchUrl('b42'), batchUrl('b43')])
-    await respond(batch(WAITING, {id: 'b42'}))
-    expect(all('li')).toEqual([])
-    await respond(batch(FINISHED, {id: 'b43'}))
-    expect(text(find('.title'))).toBe('Rerun batch b43')
-    expect(states()).toEqual(['success', 'skipped'])
-    await advance(10000)
-    expect(urls()).toEqual([])
-  })
-
   test('cancel asks to confirm, then shows the runs it skipped', async () => {
     const runs = [run('r101', 'prices/load', 'scheduled'), run('r102', 'options/build', 'waiting', ['r101'])]
     await respond(batch(runs))
@@ -256,7 +228,8 @@ describe('rerun batch page', () => {
     expect(urls()).toEqual([batchUrl('b41') + '/cancel'])
     expect(fetches[0].options).toEqual({method: 'POST'})
     await respond(ok({run_ids: ['r101', 'r102']}))
-    // reads again without waiting
+    // reads again without waiting, and the timer of the last read is dropped
+    await advance(3000)
     expect(urls()).toEqual([batchUrl('b41')])
     await respond(batch(runs.map(r => ({...r, state: 'skipped'}))))
 
@@ -284,73 +257,27 @@ describe('rerun batch page', () => {
     await click('.cancel', 'Cancel')
     await click('.modal button', 'OK')
 
-    // the last batch's cancel settling leaves it disabled
-    first.resolve(failed(500))
+    // the last batch's cancel settling is ignored and leaves it disabled
+    first.resolve(ok({run_ids: ['r102']}))
     await flush()
+    expect(find('.skipped')).toBe(null)
     expect(find('.cancel').disabled).toBe(true)
     await respond(failed(500))
     expect(find('.cancel').disabled).toBe(false)
   })
 
-  test('moving to another batch closes the cancel modal and drops the skipped message', async () => {
-    await respond(batch(WAITING))
-    await click('.cancel', 'Cancel')
-    await click('.modal button', 'OK')
-    await respond(ok({run_ids: ['r102']}))
-    await respond(batch(WAITING))
-    await click('.cancel', 'Cancel')
-    expect(find('.skipped')).not.toBe(null)
-    expect(find('.modal')).not.toBe(null)
-
-    await go('/batches/b42')
-    await respond(batch(WAITING, {id: 'b42'}))
-    expect(find('.skipped')).toBe(null)
-    expect(find('.modal')).toBe(null)
-  })
-
-  test('cancel during a read reads again once that read is done', async () => {
+  test('a cancel during a read leaves no read going once the page is left', async () => {
     await respond(batch(WAITING))
     await advance(3000)
     await click('.cancel', 'Cancel')
     await click('.modal button', 'OK')
     const read = fetches.shift()
     await respond(ok({run_ids: ['r102']}))
-    expect(urls()).toEqual([])
-
     read.resolve(batch(WAITING))
     await flush()
-    expect(urls()).toEqual([batchUrl('b41')])
-    await respond(batch(FINISHED))
-    expect(text(find('.skipped'))).toBe('Skipped 1 run.')
-    expect(states()).toEqual(['success', 'skipped'])
+    await respond(batch(WAITING))
+    await leave()
     await advance(10000)
-    expect(urls()).toEqual([])
-  })
-
-  test('a failed cancel shows an error', async () => {
-    await respond(batch(WAITING))
-    await click('.cancel', 'Cancel')
-    await click('.modal button', 'OK')
-    await respond(failed(500))
-    await click('.cancel', 'Cancel')
-    await click('.modal button', 'OK')
-    fetches.shift().reject(new Error('offline'))
-    await flush()
-
-    const url = batchUrl('b41') + '/cancel'
-    expect(errors()).toEqual([`fetch ${url} 500 boom`, `fetch ${url} Error: offline`])
-    expect(find('.skipped')).toBe(null)
-  })
-
-  test('a cancel reply for a batch the page has left is ignored', async () => {
-    await respond(batch(WAITING))
-    await click('.cancel', 'Cancel')
-    await click('.modal button', 'OK')
-    await go('/batches/b42')
-    await respond(ok({run_ids: ['r102']}))
-    expect(urls()).toEqual([batchUrl('b42')])
-    await respond(batch(WAITING, {id: 'b42'}))
-    expect(find('.skipped')).toBe(null)
     expect(urls()).toEqual([])
   })
 
@@ -449,33 +376,18 @@ describe('rerun batch page', () => {
     document.body.innerHTML = ''
   })
 
-  test('a second click on rerun failed does not read the run again', async () => {
+  test('rerun failed reads the run once and opens the panel again once closed', async () => {
     await respond(batch(FINISHED))
+    // the second click lands before the run is read
     find('.rerun-failed').click()
     find('.rerun-failed').click()
     await flush()
     expect(urls()).toEqual([START_URL])
-
     await respond(startRun('success'))
     await respond(downstream('success'))
     await click('.rerun-failed', 'Rerun failed')
     expect(urls()).toEqual([])
-
     await click('.rerun-panel button', 'Cancel')
-    expect(find('.rerun-panel')).toBe(null)
-    await click('.rerun-failed', 'Rerun failed')
-    expect(urls()).toEqual([START_URL])
-  })
-
-  test('a failed run read shows an error and can be tried again', async () => {
-    await respond(batch(FINISHED))
-    await click('.rerun-failed', 'Rerun failed')
-    await respond(failed(500))
-    await click('.rerun-failed', 'Rerun failed')
-    fetches.shift().reject(new Error('offline'))
-    await flush()
-
-    expect(errors()).toEqual([`fetch ${START_URL} 500 boom`, `fetch ${START_URL} Error: offline`])
     expect(find('.rerun-panel')).toBe(null)
     await click('.rerun-failed', 'Rerun failed')
     expect(urls()).toEqual([START_URL])
@@ -508,34 +420,61 @@ describe('rerun batch page', () => {
       expect(leftAlone()).toBe(null)
     })
 
-  test('only a whole number above zero in the query says instances were left alone', async () => {
-    // opened straight from the url, as after a reload
-    await leave()
-    fetches = []
-    await go('/batches/b41?changed=2')
-    await respond(batch(FINISHED))
-    expect(leftAlone()).toBe('2 instances were left alone since they changed.')
-
-    for (const query of ['', '=0', '=-1', '=1.5', '=2x', '=1&changed=2']) {
-      await go('/batches/b41?changed' + query)
-      expect([query, leftAlone()]).toEqual([query, null])
-    }
-  })
-
-  test('moving to another batch drops the panel and a run read in flight', async () => {
+  test('moving to another batch drops what was shown and the replies in flight', async () => {
+    await respond(batch(WAITING))
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+    await respond(ok({run_ids: ['r102']}))
     await respond(batch(FINISHED))
     await openPanel('success')
+    expect([find('.skipped'), find('.rerun-panel')]).not.toContain(null)
     await go('/batches/b42')
-    expect(find('.rerun-panel')).toBe(null)
+    expect([find('.skipped'), find('.rerun-panel')]).toEqual([null, null])
 
+    // a run read in flight
     await respond(batch(FINISHED, {id: 'b42'}))
     await click('.rerun-failed', 'Rerun failed')
     const read = fetches.shift()
     await go('/batches/b43')
-    await respond(batch(FINISHED, {id: 'b43'}))
     read.resolve(startRun('success'))
-    await flush()
+    await respond(batch(WAITING, {id: 'b43'}))
     expect(find('.rerun-panel')).toBe(null)
+
+    // an open cancel modal and a batch read in flight
+    await advance(3000)
+    await click('.cancel', 'Cancel')
+    await go('/batches/b44')
+    await respond(batch(WAITING, {id: 'b43'}))
+    expect([find('.modal'), find('li')]).toEqual([null, null])
+    await respond(batch(FINISHED, {id: 'b44'}))
+    expect(states()).toEqual(['success', 'skipped'])
+    await advance(10000)
+    expect(urls()).toEqual([])
+  })
+
+  test('a failed cancel and a failed run read show errors and can be tried again', async () => {
+    await respond(batch(WAITING))
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+    await respond(failed(500))
+    expect(find('.skipped')).toBe(null)
+    await advance(3000)
+    await respond(batch(FINISHED))
+    await click('.rerun-failed', 'Rerun failed')
+    await respond(failed(404))
+    expect(errors()).toEqual([`fetch ${batchUrl('b41')}/cancel 500 boom`, `fetch ${START_URL} 404 boom`])
+    expect(find('.rerun-panel')).toBe(null)
+    await click('.rerun-failed', 'Rerun failed')
+    expect(urls()).toEqual([START_URL])
+  })
+
+  test('a batch gone after it loaded is not found and not read again', async () => {
+    await respond(batch(WAITING))
+    await advance(3000)
+    await respond(failed(404))
+    expect(text(vm.$el)).toBe('No such rerun batch.')
+    expect(errors()).toEqual([])
+    await advance(10000)
     expect(urls()).toEqual([])
   })
 

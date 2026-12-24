@@ -12,6 +12,15 @@ Vue.component('router-link', {
 })
 Vue.prototype.$route = { query: {} }
 
+const RUN = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
+
+// mounts the page of the run above, with fetches that are never answered
+function mountRun() {
+  global.fetch = jest.fn(() => new Promise(() => {}))
+  store.state.runs = new Map([['r1', RUN]])
+  return new (Vue.extend(RunView))({ propsData: { run_id: 'r1' } }).$mount()
+}
+
 describe('RunView.vue', () => {
   it('shows the run and job in the title and the run state as the favicon', async () => {
     document.head.innerHTML = '<link rel="icon" href="/static/favicon.svg">'
@@ -63,20 +72,15 @@ describe('RunView.vue', () => {
   })
 
   it('links to the rerun batch of a run in one', async () => {
-    global.fetch = jest.fn(() => new Promise(() => {}))
-    const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
-    store.state.runs = new Map([['r1', run]])
-    const vm = new (Vue.extend(RunView))({
-      propsData: { run_id: 'r1' },
-    }).$mount()
+    const vm = mountRun()
     const row = () => Array.from(vm.$el.querySelectorAll('th'))
       .find(th => th.textContent.trim() === 'rerun batch')
 
-    vm.run = {...run, meta: {}}
+    vm.run = {...RUN, meta: {}}
     await vm.$nextTick()
     expect(row()).toBe(undefined)
 
-    vm.run = {...run, meta: {rerun_batch: {id: 'b1'}}}
+    vm.run = {...RUN, meta: {}, rerun_batch: {id: 'b1'}}
     await vm.$nextTick()
     const anchor = row().nextElementSibling.querySelector('a')
     expect(anchor.textContent.trim()).toEqual('b1')
@@ -85,12 +89,9 @@ describe('RunView.vue', () => {
   })
 
   it('shows what was changed when a run was rerun', async () => {
-    global.fetch = jest.fn(() => new Promise(() => {}))
-    const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
-    store.state.runs = new Map([['r1', run]])
-    const vm = new (Vue.extend(RunView))({ propsData: { run_id: 'r1' } }).$mount()
+    const vm = mountRun()
     const lines = async meta => {
-      vm.run = {...run, meta}
+      vm.run = {...RUN, meta}
       await vm.$nextTick()
       const th = Array.from(vm.$el.querySelectorAll('th'))
         .find(th => th.textContent.trim() === 'rerun changes')
@@ -114,12 +115,7 @@ describe('RunView.vue', () => {
 
   // mounts a run page with `messages` in its run log and returns the cell of each
   async function logCells(...messages) {
-    global.fetch = jest.fn(() => new Promise(() => {}))
-    const run = {run_id: 'r1', job_id: 'test/job', args: {}, state: 'success', times: {}}
-    store.state.runs = new Map([['r1', run]])
-    const vm = new (Vue.extend(RunView))({
-      propsData: { run_id: 'r1' },
-    }).$mount()
+    const vm = mountRun()
     vm.runLog = messages.map(message => ({timestamp: '2026-12-22T18:12:00Z', message}))
     await vm.$nextTick()
     return Array.from(vm.$el.querySelectorAll('.run-log td'))
@@ -139,16 +135,12 @@ describe('RunView.vue', () => {
       id => [[id, {name: 'rerun-batch', params: {batch_id: id}}]]))
   })
 
-  it('shows a run log line without a batch as text', async () => {
-    const [cell] = await logCells('scheduled: now <b>by</b> someone')
-    expect(cell.textContent).toEqual('scheduled: now <b>by</b> someone')
-    expect(cell.querySelector('b, a')).toBe(null)
-  })
-
   it('links nothing in a run log line that only looks like it names a batch', async () => {
-    const messages = ['see batch b41', 'prerun batch b41', 'rerun batch b41x', 'rerun batch 41']
+    const messages = [
+      'scheduled: now <b>by</b> someone', 'see batch b41', 'prerun batch b41', 'rerun batch b41x', 'rerun batch 41',
+    ]
     const cells = await logCells(...messages)
     expect(cells.map(td => td.textContent)).toEqual(messages)
-    expect(cells.map(td => td.querySelector('a'))).toEqual([null, null, null, null])
+    expect(cells.map(td => td.querySelector('b, a'))).toEqual([null, null, null, null, null])
   })
 })

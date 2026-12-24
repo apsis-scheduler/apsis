@@ -3,14 +3,14 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
   div.header
     div.row-centered
       h2#rerun-panel-title Rerun {{ run.run_id }}
-      button.close(aria-label="Close" :disabled="sending" @click="close")
+      button.close.icon-button(aria-label="Close" :disabled="sending" @click="close")
         CloseIcon
     div.run.row-centered.wrap-job
       JobWithArgs(:job-id="run.job_id" :args="run.args")
       State(:state="run.state" name)
 
   div.body
-    label.check
+    label.check.row-centered
       input.root(type="checkbox" v-model="rerunRoot" :disabled="rootLocked")
       | Rerun this run
     div.warning(v-if="tree && tree.root.rerun === 'never'")
@@ -31,14 +31,14 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
       | Couldn't read the dependents{{ held ? '.' : ', so only this run can be rerun.' }}
     template(v-else-if="tree.instances.length > 0")
       div.downstream
-        label.check
+        label.check.row-centered
           input(type="checkbox" v-model="downstream")
           | Rerun dependents
 
       template(v-if="downstream")
         fieldset(aria-label="Dependents to rerun")
-          div.choice(v-for="option in CHOICES" :key="option.value")
-            label.check
+          div.choice.row-centered(v-for="option in CHOICES" :key="option.value")
+            label.check.row-centered
               input(type="radio" name="rerun-choice" :value="option.value" v-model="choice")
               span.name {{ option.name }}
             //- outside the label, so that a click on it doesn't pick the choice
@@ -50,12 +50,12 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
             | {{ succeededCount }} succeeded {{ succeededCount === 1 ? 'run is of a job' : 'runs are of jobs' }}
             |  not marked rerun: always.
 
-        div.truncated(v-if="tree.truncated")
+        div.warning.truncated(v-if="tree.truncated")
           | The tree is cut short and shows {{ tree.instances.length }} instances.
 
         RunTree(:rows="rows")
           template(slot="row" slot-scope="{ row, open }")
-            div.tree-row
+            div.tree-row.row-centered
               input(
                 type="checkbox"
                 v-tick="checkboxes[row.key]"
@@ -73,7 +73,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                   Job(:job-id="row.job_id")
                   span.times x{{ row.members.length }}
                   div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
-              Run(v-if="newestRunId(row)" :run-id="newestRunId(row)")
+              Run(v-if="row.members.length === 1" :run-id="last(row.members[0].run_ids)")
               div.state
                 State(v-if="row.state" :state="row.state" name)
                 div.muted.to-rerun(v-if="!open && tickedBelow[row.key]")
@@ -288,6 +288,7 @@ export default {
 
   methods: {
     isEmpty,
+    last,
 
     /**
      * Returns the label of a row's checkbox.
@@ -299,16 +300,6 @@ export default {
       return members.length === 1
         ? 'Rerun ' + instanceName(members[0])
         : 'Rerun ' + members.length + ' instances of ' + job_id
-    },
-
-    /**
-     * Returns the newest run of a row's instance, if the row has just one.
-     *
-     * @param {{members: {run_ids: string[]}[]}} row
-     * @returns {string|undefined}
-     */
-    newestRunId({members}) {
-      return members.length === 1 ? last(members[0].run_ids) : undefined
     },
 
     /**
@@ -350,37 +341,20 @@ export default {
         this.close()
     },
 
-    readTree() {
-      const url = api.getDownstreamUrl(this.run.run_id)
-      fetch(url, {signal: this.abort.signal})
-        .then(async (response) => {
-          const tree = response.ok ? Object.freeze(await response.json()) : undefined
-          if (!this.closed)
-            this.tree = tree
-        })
-        .catch(() => {
-          if (!this.closed)
-            this.tree = undefined
-        })
-    },
-
     /**
-     * Reads what the user may change for this run.
+     * Returns the reply of a read, or undefined if it fails.
      *
-     * @returns {void}
+     * @param {URL} url
+     * @returns {Promise<Object|undefined>}
      */
-    readChanges() {
-      const url = api.getRerunChangesUrl(this.run.run_id)
-      fetch(url, {signal: this.abort.signal})
-        .then(async (response) => {
-          const offered = response.ok ? await response.json() : {}
-          if (this.closed)
-            return
-          this.offered = offered
-          this.edits = mapValues(offered, 'current')
-        })
-        // the block just stays out
-        .catch(() => {})
+    async read(url) {
+      try {
+        const response = await fetch(url, {signal: this.abort.signal})
+        return response.ok ? await response.json() : undefined
+      }
+      catch (err) {
+        return undefined
+      }
     },
 
     async send() {
@@ -409,7 +383,7 @@ export default {
       try {
         const response = await fetch(api.getRerunUrl(this.run.run_id), options)
         const reply = response.ok ? await response.json() : await response.text()
-        if (this.closed)
+        if (this.abort.signal.aborted)
           return
         if (!response.ok) {
           this.error = errorMessage(reply)
@@ -422,7 +396,7 @@ export default {
           showNewRun(this.$router, reply)
       }
       catch (err) {
-        if (!this.closed)
+        if (!this.abort.signal.aborted)
           this.error = String(err)
       }
       finally {
@@ -439,12 +413,16 @@ export default {
   },
 
   created() {
-    this.closed = false
     // what gets focus back on close
     this.opener = document.activeElement
     this.abort = new AbortController()
-    this.readTree()
-    this.readChanges()
+    const { run_id } = this.run
+    this.read(api.getDownstreamUrl(run_id)).then(tree => { this.tree = Object.freeze(tree) })
+    // the block just stays out if this fails
+    this.read(api.getRerunChangesUrl(run_id)).then((offered = {}) => {
+      this.offered = offered
+      this.edits = mapValues(offered, 'current')
+    })
   },
 
   mounted() {
@@ -453,7 +431,6 @@ export default {
   },
 
   beforeDestroy() {
-    this.closed = true
     // only the read is aborted, since the server may be part way through a rerun
     this.abort.abort()
     window.removeEventListener('keydown', this.onKeydown)
@@ -502,12 +479,6 @@ h2 {
   font-weight: normal;
 }
 
-.close {
-  padding: 2px;
-  border-color: transparent;
-  background: none;
-}
-
 .run {
   flex-wrap: wrap;
   gap: 2ch;
@@ -521,8 +492,6 @@ h2 {
 }
 
 .check {
-  display: flex;
-  align-items: center;
   gap: 1ch;
   min-height: 28px;
 }
@@ -547,8 +516,6 @@ fieldset {
 }
 
 .choice {
-  display: flex;
-  align-items: center;
   gap: 1ch;
 
   .info {
@@ -620,17 +587,9 @@ fieldset {
 
 .truncated {
   margin-bottom: 8px;
-  color: #802;
-}
-
-.muted {
-  font-size: 85%;
-  color: $global-light-color;
 }
 
 .tree-row {
-  display: flex;
-  align-items: center;
   gap: 1ch;
   padding: 2px 0;
 

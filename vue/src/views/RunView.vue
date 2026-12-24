@@ -35,7 +35,7 @@ div
         span(v-if="rerunBatch.changed.length === 1") &nbsp;1 instance was left alone since it changed.
         span(v-if="rerunBatch.changed.length > 1")
           | &nbsp;{{ rerunBatch.changed.length }} instances were left alone since they changed.
-      button.dismiss(aria-label="Dismiss" @click="rerunBatch = null")
+      button.icon-button(aria-label="Dismiss" @click="rerunBatch = null")
         CloseIcon
 
     Frame(
@@ -75,11 +75,11 @@ div
               th next run
               td: Run(:run-id="retry.next")
 
-            tr(v-if="rerunBatchId")
+            tr(v-if="run.rerun_batch")
               th rerun batch
               td: router-link.run-link(
-                :to="{ name: 'rerun-batch', params: { batch_id: rerunBatchId } }"
-              ) {{ rerunBatchId }}
+                :to="{ name: 'rerun-batch', params: { batch_id: run.rerun_batch.id } }"
+              ) {{ run.rerun_batch.id }}
 
             tr(v-if="rerunChanges")
               th rerun changes
@@ -262,11 +262,6 @@ export default {
       // the updates socket carries newer metadata than the fetched run
       const meta = this.meta || (this.run && this.run.meta)
       return meta ? meta.retry : undefined
-    },
-
-    rerunBatchId() {
-      const batch = this.run && this.run.meta && this.run.meta.rerun_batch
-      return batch ? batch.id : undefined
     },
 
     rerunChanges() {
@@ -499,12 +494,6 @@ export default {
 .notice {
   gap: 2ch;
   margin-bottom: 1.5rem;
-
-  .dismiss {
-    padding: 2px;
-    border-color: transparent;
-    background: none;
-  }
 }
 
 .output {

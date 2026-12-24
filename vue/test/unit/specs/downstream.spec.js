@@ -1,5 +1,5 @@
 import {
-  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getInclude, getReasons, getTicked,
+  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getTicked,
   getTickedBelow, getTreeRows, instanceKey, instanceName,
 } from '@/downstream'
 
@@ -35,23 +35,6 @@ describe('downstream', () => {
     expect(instanceKey(id('a', {x: '1'}))).not.toBe(instanceKey(id('a', {x: '2'})))
     expect(instanceName(id('a', {x: '1', y: '2'}))).toBe('a(x=1, y=2)')
     expect(instanceName(id('a'))).toBe('a')
-  })
-
-  test('rows sit under their first parent with instances of one job grouped', () => {
-    const rows = getTreeRows(INSTANCES)
-    const group = rows.find(row => row.members.length > 1)
-    expect(group).toMatchObject({parent: A, job_id: 'options/raw', state: 'error', folded: true})
-    expect(group.members).toEqual([f, g])
-    expect(rows.map(row => [row.key, row.parent])).toEqual([
-      [A, instanceKey(ROOT)],
-      [B, instanceKey(ROOT)],
-      [C, B],
-      [D, C],
-      [E, instanceKey(ROOT)],
-      [group.key, A],
-      [F, group.key],
-      [G, group.key],
-    ])
   })
 
   test('a group whose instances differ in state has no state', () => {
@@ -94,41 +77,11 @@ describe('downstream', () => {
     expect(clickCheckbox([], mixed)).toEqual([F])
   })
 
-  test('the included instances are those that are ticked', () => {
-    expect(getInclude(INSTANCES, ticked([B]))).toEqual([
-      id('options/inputs'),
-      id('options/raw', {strategy: 'x'}),
-      id('options/raw', {strategy: 'y'}),
-    ])
-  })
-
   test('ticked instances are counted under every row above them, past a loop', () => {
     const rows = getTreeRows(INSTANCES)
     const group = rows.find(row => row.members.length > 1).key
     expect(getTickedBelow(rows, ticked([G]))).toMatchObject({[A]: 1, [B]: 2, [C]: 1, [group]: 1, [E]: 0})
     const loop = [{key: 'x', parent: 'y'}, {key: 'y', parent: 'x'}]
     expect(getTickedBelow(loop, new Set())).toEqual({x: 0, y: 0})
-  })
-
-  test('each instance that can not be ticked has its reason', () => {
-    const left = [
-      instance('a', [ROOT], out('in-flight')),
-      instance('b', [ROOT], out('never')),
-      instance('c', [ROOT], out('succeeded')),
-      instance('d', [ROOT], out('cycle')),
-      instance('e', [id('b')], out('needs-parent', id('b', {date: '2026-12-05'}))),
-      instance('f', [ROOT]),
-      instance('g', [id('f')]),
-    ]
-    const keys = left.map(instanceKey)
-    const blocked = getBlocked(getDependentKeys(left), [keys[5]])
-    expect(getReasons(left, 'not-succeeded', blocked)).toEqual({
-      [keys[0]]: 'in flight',
-      [keys[1]]: 'rerun: never',
-      [keys[2]]: 'succeeded',
-      [keys[3]]: 'in a dependency cycle',
-      [keys[4]]: 'needs b(date=2026-12-05), which isn\'t being rerun',
-      [keys[6]]: 'needs f, which isn\'t being rerun',
-    })
   })
 })

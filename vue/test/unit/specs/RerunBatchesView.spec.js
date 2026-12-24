@@ -17,6 +17,9 @@ function run(run_id, state, rerun_batch) {
   return {run_id, job_id: 'prices/load', args: {date: '2026-12-05'}, state, times, rerun_batch}
 }
 
+const header = id =>
+  ({id, user: 'someone', time: '2026-12-22T18:12:00+00:00', run_id: 'r1', choice: 'not-succeeded'})
+
 function receive(...runs) {
   processMsgs(runs.map(r => ({type: 'run_summary', run_summary: r})), store.state)
 }
@@ -57,22 +60,12 @@ describe('RerunBatchesView', () => {
     expect(vm.$el.querySelector('table')).toBe(null)
   })
 
-  it('says when no batch has its first run loaded', async () => {
-    receive(run('r101', 'waiting', {id: 'b100'}))
-    await vm.$nextTick()
-    expect(vm.$el.textContent).toContain('No rerun batches.')
-    expect(vm.$el.querySelector('table')).toBe(null)
-  })
-
   it('lists batches newest first, with what is known of each from the loaded runs', async () => {
-    const header = {id: 'b9', user: 'someone', time: '2026-12-22T18:12:00+00:00', run_id: 'r1'}
     receive(
       run('r1', 'failure'),
-      run('r9', 'success', header),
+      run('r9', 'success', header('b9')),
       run('r12', 'success', {id: 'b9'}),
-      // a first run whose summary has no batch
-      run('r50', 'success'),
-      run('r51', 'error', {id: 'b50'}),
+      run('r50', 'error', header('b50')),
       // the first run of this one isn't loaded
       run('r101', 'waiting', {id: 'b100'}),
     )
@@ -80,7 +73,7 @@ describe('RerunBatchesView', () => {
 
     const job = 'prices/load(date=2026-12-05)'
     expect(rows(vm)).toEqual([
-      ['b50', job, '', '', '1 error'],
+      ['b50', job, '2026-12-22 18:12:00', 'someone', '1 error'],
       ['b9', job, '2026-12-22 18:12:00', 'someone', '2 success'],
     ])
     const link = vm.$el.querySelector('tbody a')
@@ -89,11 +82,11 @@ describe('RerunBatchesView', () => {
 
   it('counts the states as runs change', async () => {
     const counts = () => rows(vm).map(cells => cells.slice(4))
-    receive(run('r9', 'running', {id: 'b9'}), run('r10', 'waiting', {id: 'b9'}))
+    receive(run('r9', 'running', header('b9')), run('r10', 'waiting', {id: 'b9'}))
     await vm.$nextTick()
     expect(counts()).toEqual([['1 waiting1 running']])
 
-    receive(run('r9', 'success', {id: 'b9'}), run('r10', 'running', {id: 'b9'}), run('r11', 'waiting', {id: 'b9'}))
+    receive(run('r9', 'success', header('b9')), run('r10', 'running', {id: 'b9'}), run('r11', 'waiting', {id: 'b9'}))
     await vm.$nextTick()
     expect(counts()).toEqual([['1 waiting1 running1 success']])
   })

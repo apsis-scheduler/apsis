@@ -18,8 +18,8 @@ div
           :to="{ name: 'rerun-batch', params: { batch_id: batch.id } }"
         ) {{ batch.id }}
         td: JobWithArgs(:job-id="batch.first.job_id" :args="batch.first.args")
-        td: Timestamp(v-if="batch.header.time" :time="batch.header.time")
-        td {{ batch.header.user }}
+        td: Timestamp(:time="batch.time")
+        td {{ batch.user }}
         td
           .counts.row-centered
             span.row-centered(v-for="state in sortStates(Object.keys(batch.counts))" :key="state")
@@ -29,7 +29,7 @@ div
 </template>
 
 <script>
-import { countBy, groupBy, map, sortBy } from 'lodash'
+import { countBy, groupBy, sortBy } from 'lodash'
 
 import JobWithArgs from '@/components/JobWithArgs'
 import State from '@/components/State'
@@ -60,19 +60,15 @@ export default {
   computed: {
     // a row for each batch whose first run is loaded, newest first
     batches() {
-      const runs = this.store.state.runs
-      const inBatches = Array.from(runs.values()).filter(run => run.rerun_batch)
-      const batches = map(groupBy(inBatches, run => run.rerun_batch.id), (batchRuns, id) => {
-        // the number in the id is the number of the batch's first run
-        const first = runs.get('r' + id.slice(1))
-        return {
-          id,
-          first,
-          header: (first && first.rerun_batch) || {},
-          counts: countBy(batchRuns, 'state'),
-        }
-      })
-      return sortBy(batches.filter(batch => batch.first), batch => -batch.id.slice(1))
+      const runs = Array.from(this.store.state.runs.values()).filter(run => run.rerun_batch)
+      const groups = groupBy(runs, 'rerun_batch.id')
+      // only the first run of a batch has the time the batch started
+      const first = runs.filter(run => run.rerun_batch.time)
+      return sortBy(first, run => -run.rerun_batch.id.slice(1)).map(run => ({
+        ...run.rerun_batch,
+        first: run,
+        counts: countBy(groups[run.rerun_batch.id], 'state'),
+      }))
     },
   },
 

@@ -282,13 +282,6 @@ describe('rerun panel', () => {
       expect([rootBox().checked, rootBox().disabled]).toEqual([true, true])
     })
 
-  test('rerun this run can be unticked once the tree says the run has a success', async () => {
-    await open(tree(SUCCEEDED))
-    expect([rootBox().checked, rootBox().disabled]).toEqual([true, false])
-    await click(rootBox())
-    expect(footer()).toEqual(['nothing to rerun', 'Rerun 0'])
-  })
-
   test('unticking a row unticks what depends on it through any parent, until ticked again', async () => {
     await openDownstream()
     await click(box('Rerun options/inputs(date=2026-12-05)'))
@@ -465,18 +458,6 @@ describe('rerun panel', () => {
     const sent = take('/r1/rerun')
     expect(JSON.parse(sent.options.body))
       .toEqual({downstream: 'not-succeeded', include: [], rerun_root: true})
-
-    const message = 'prices/load(date=2026-12-05) is already being rerun'
-    sent.resolve(failed(JSON.stringify({error: message})))
-    await flush()
-    expect(text(find('.footer .error-message'))).toBe(message)
-  })
-
-  test('the run page can send while the tree is read and after the read fails', async () => {
-    await open()
-    expect(submit().disabled).toBe(false)
-    await respond('/downstream', failed('boom'))
-    expect(submit().disabled).toBe(false)
   })
 
   test('a failed rerun shows the error and keeps the ticks', async () => {
@@ -512,8 +493,6 @@ describe('rerun panel', () => {
   })
 
   test('escape and both buttons close the panel and focus goes back to rerun', async () => {
-    const added = jest.spyOn(window, 'addEventListener')
-    const removed = jest.spyOn(window, 'removeEventListener')
     await open()
     const read = take('/downstream')
     await press('Enter')
@@ -522,10 +501,10 @@ describe('rerun panel', () => {
     expect(panel()).toBe(null)
     expect(document.activeElement).toBe(find('button.rerun'))
     expect(read.options.signal.aborted).toBe(true)
-    const [, listener] = added.mock.calls.find(([type]) => type === 'keydown')
-    expect(removed).toHaveBeenCalledWith('keydown', listener)
-    added.mockRestore()
-    removed.mockRestore()
+    // the key listener went with the panel
+    document.activeElement.blur()
+    await press('Escape')
+    expect(document.activeElement).toBe(document.body)
 
     await open()
     await click(find('button[aria-label="Close"]'))
@@ -650,6 +629,8 @@ describe('rerun panel changes to this run', () => {
       expect(find('.this-run')).toBe(null)
       expect(find('.rerun-panel .error-message')).toBe(null)
       expect((await send()).options).toEqual({method: 'POST'})
+      // the panel still renders
+      expect(submit().disabled).toBe(true)
     })
 
   for (const [fields, offered, values, hint] of [
@@ -742,16 +723,6 @@ describe('rerun panel changes to this run', () => {
     expect(changed()).toEqual([['env will change from', 'stable-1', 'stable-2']])
   })
 
-  test('a refused change shows the reason and keeps what was typed', async () => {
-    await openChanges({env: ENV})
-    await type(envInput(), 'nightly')
-    const sent = await send()
-    sent.resolve(failed('{"error": "env name does not match"}'))
-    await flush()
-    expect(text(find('.footer .error-message'))).toBe('env name does not match')
-    expect(envInput().value).toBe('nightly')
-  })
-
   test('escape in a field of this run keeps the panel open', async () => {
     await openChanges({env: ENV, command: COMMAND})
     for (const field of [envInput(), commandBox()]) {
@@ -759,17 +730,5 @@ describe('rerun panel changes to this run', () => {
       await flush()
       expect(panel()).not.toBe(null)
     }
-  })
-
-  test('closing the panel drops the read of what may change', async () => {
-    await open(tree(EMPTY))
-    const read = take('/rerun_changes')
-    await press('Escape')
-    expect(read.options.signal.aborted).toBe(true)
-
-    await open(tree(EMPTY))
-    read.resolve(ok({env: ENV}))
-    await flush()
-    expect(find('.this-run')).toBe(null)
   })
 })

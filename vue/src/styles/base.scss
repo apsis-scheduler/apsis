@@ -152,6 +152,18 @@ div.wrap-job {
   }
 }
 
+// a button which is only an icon
+button.icon-button {
+  padding: 2px;
+  border-color: transparent;
+  background: none;
+}
+
+.muted {
+  font-size: 85%;
+  color: $global-light-color;
+}
+
 /* A flex row of items vertically centered.  */
 .row-centered {
   display: flex;
