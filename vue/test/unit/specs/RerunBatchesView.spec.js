@@ -90,4 +90,74 @@ describe('RerunBatchesView', () => {
     await vm.$nextTick()
     expect(counts()).toEqual([['1 waiting1 running1 success']])
   })
+
+  describe('Show older', () => {
+    const button = () => vm.$el.querySelector('button.older')
+    const older = (id, counts = {failure: 2}) =>
+      ({...header(id), job_id: 'prices/start', args: {date: '2026-12-04'}, counts})
+    const reply = (batches, more) => ({ok: true, json: () => Promise.resolve({batches, more})})
+    const settle = () => new Promise(resolve => setTimeout(resolve))
+    const urls = () => global.fetch.mock.calls.map(([url]) => url.pathname + url.search)
+
+    beforeEach(() => {
+      global.fetch = jest.fn()
+    })
+
+    afterEach(() => {
+      delete global.fetch
+      store.state.errors.errors = []
+    })
+
+    it('reads from the newest past the batches shown until there are no more', async () => {
+      receive(run('r50', 'success', header('b50')), run('r90', 'success', header('b90')))
+      global.fetch
+        // b50 has a run which is not loaded
+        .mockReturnValueOnce(Promise.resolve(reply(
+          [older('b90', {failure: 1}), older('b50', {success: 1, failure: 1})], true)))
+        .mockReturnValueOnce(Promise.resolve(reply([older('b30'), older('b20')], true)))
+      await vm.$nextTick()
+
+      button().click()
+      await vm.$nextTick()
+      expect([button().textContent.trim(), button().disabled]).toEqual(['Loading...', true])
+      await settle()
+
+      expect(rows(vm).map(cells => [cells[0], cells[4]]))
+        .toEqual([['b90', '1 success'], ['b50', '1 success1 failure'], ['b30', '2 failure'], ['b20', '2 failure']])
+      expect(rows(vm)[2])
+        .toEqual(['b30', 'prices/start(date=2026-12-04)', '2026-12-22 18:12:00', 'someone', '2 failure'])
+      expect([button().textContent.trim(), button().disabled]).toEqual(['Show older', false])
+
+      // batches showing up below the last page do not move the cursor, and rows already shown stay
+      // as they are unless the server counts more of their runs
+      receive(run('r20', 'running', header('b20')), run('r5', 'success', header('b5')))
+      global.fetch.mockReturnValueOnce(Promise.resolve(reply([older('b10'), older('b5', {failure: 1})], false)))
+      await vm.$nextTick()
+      button().click()
+      await settle()
+
+      expect(urls()).toEqual(['b999999999999999999', 'b50', 'b20'].map(id => '/api/v1/rerun_batches?before=' + id))
+      expect(rows(vm).map(cells => [cells[0], cells[4]])).toEqual([
+        ['b90', '1 success'], ['b50', '1 success1 failure'], ['b30', '2 failure'], ['b20', '2 failure'],
+        ['b10', '2 failure'], ['b5', '1 success'],
+      ])
+      expect(button()).toBe(null)
+    })
+
+    it('shows why a load failed and can be clicked again', async () => {
+      const url = 'http://localhost/api/v1/rerun_batches?before=b999999999999999999'
+      global.fetch
+        .mockReturnValueOnce(Promise.resolve({ok: false, status: 500, text: () => Promise.resolve('boom')}))
+        .mockImplementationOnce(() => Promise.reject(new Error('offline')))
+
+      button().click()
+      await settle()
+      button().click()
+      await settle()
+
+      expect(store.state.errors.errors.map(e => e.message))
+        .toEqual([`fetch ${url} 500 boom`, `fetch ${url} Error: offline`])
+      expect([button().textContent.trim(), button().disabled]).toEqual(['Show older', false])
+    })
+  })
 })

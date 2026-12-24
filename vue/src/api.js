@@ -47,6 +47,12 @@ export function getDownstreamUrl(run_id) {
   return getUrl('runs', run_id, 'downstream')
 }
 
+export function getRerunBatchesUrl(before) {
+  const url = getUrl('rerun_batches')
+  url.search = '?before=' + encodeURIComponent(before)
+  return url
+}
+
 export function getRerunBatchUrl(batch_id) {
   return getUrl('rerun_batches', encodeURIComponent(batch_id))
 }

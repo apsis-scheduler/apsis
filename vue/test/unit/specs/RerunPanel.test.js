@@ -1,4 +1,5 @@
 import Vue from 'vue'
+import RerunPanel from '@/components/RerunPanel'
 import router from '@/router'
 import store from '@/store.js'
 
@@ -477,6 +478,10 @@ describe('rerun panel', () => {
     expect(text(find('.footer .error-message'))).toBe('bad gateway')
 
     await click(submit())
+    await respond('/r1/rerun', failed(''))
+    expect(text(find('.footer .error-message'))).toBe('the server replied with status 400')
+
+    await click(submit())
     take('/r1/rerun').reject(new Error('offline'))
     await flush()
     expect(text(find('.footer .error-message'))).toBe('Error: offline')
@@ -549,6 +554,29 @@ describe('rerun panel', () => {
     expect(router.currentRoute.path).toBe('/runs/r2')
   })
 
+  test('a refusal that arrives after the run page changed shows as a page error', async () => {
+    await open()
+    await click(submit())
+    const sent = take('/r1/rerun')
+    await router.push('/runs/r2')
+    await flush()
+    sent.resolve(failed('{"error": "no runs to create"}'))
+    await flush()
+    expect(store.state.errors.errors.map(e => e.message)).toEqual(['rerun r1: no runs to create'])
+  })
+
+  test('a panel opened to rerun failed sends nothing while the tree is read', async () => {
+    vm.$destroy()
+    const props = {run: store.state.runs.get('r1'), rerunFailed: true}
+    vm = new Vue({router, render: h => h(RerunPanel, {props})}).$mount()
+    await flush()
+    expect(submit().disabled).toBe(true)
+
+    // a tree that can't be read leaves the plain rerun
+    await respond('/downstream', failed('boom'))
+    expect(submit().disabled).toBe(false)
+  })
+
   test('escape in the filter box clears it and keeps the panel open', async () => {
     await openDownstream()
     await click(box('Rerun symbols/check(date=2026-12-05)'))
@@ -592,6 +620,10 @@ describe('rerun panel', () => {
 
 const ENV = {current: 'stable-1', pattern: 'stable-[0-9]+'}
 const COMMAND = {current: 'load --date 2026-12-05'}
+const ENV_INFO = 'Runs this run from another env. Its dependents keep their own. ' +
+  'The name must match stable-[0-9]+.'
+const COMMAND_INFO =
+  'Runs this command for this one rerun. Its dependents and later runs keep the job\'s command.'
 
 async function type(el, value) {
   el.value = value
@@ -635,17 +667,18 @@ describe('rerun panel changes to this run', () => {
       expect(submit().disabled).toBe(true)
     })
 
-  for (const [fields, offered, values, hint] of [
-    ['env', {env: ENV}, ['stable-1', null], 'must match stable-[0-9]+'],
-    ['command', {command: COMMAND}, [null, COMMAND.current], null],
+  for (const [fields, offered, values, infos] of [
+    ['env', {env: ENV}, ['stable-1', null], [ENV_INFO]],
+    ['command', {command: COMMAND}, [null, COMMAND.current], [COMMAND_INFO]],
     ['env and command', {env: ENV, command: COMMAND}, ['stable-1', COMMAND.current],
-      'must match stable-[0-9]+'],
+      [ENV_INFO, COMMAND_INFO]],
   ])
     test(`the block has a field for ${fields} holding the current value`, async () => {
       await openChanges(offered)
-      expect(text(find('.this-run legend'))).toBe('This run')
       expect([envInput(), commandBox()].map(el => el && el.value)).toEqual(values)
-      expect(find('.this-run .hint') && text(find('.this-run .hint'))).toBe(hint)
+      expect(all('.this-run [tabindex="0"]').map(el =>
+        [el.getAttribute('aria-label'), text(el.querySelector('.tooltiptext'))]
+      )).toEqual(infos.map(info => [info, info]))
       expect(find('.changes')).toBe(null)
     })
 

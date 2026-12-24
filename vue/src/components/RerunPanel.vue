@@ -16,15 +16,21 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
     div.warning(v-if="tree && tree.root.rerun === 'never'")
       | This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.
     fieldset.this-run(v-if="offered.env || offered.command" :disabled="!rerunRoot")
-      legend This run
       template(v-if="offered.env")
-        label.field
-          span Env
-          input.env(type="text" v-model="edits.env" spellcheck="false")
-        div.muted.hint must match {{ offered.env.pattern }}
-      label.field(v-if="offered.command")
-        span Command
-        textarea.command(v-model="edits.command" rows="3" spellcheck="false")
+        div.field-name
+          label(for="rerun-env") Env
+          //- outside the label, so that a click on it doesn't focus the field
+          span.tooltip.info(tabindex="0" role="img" :aria-label="envInfo")
+            | ⓘ
+            span.tooltiptext {{ envInfo }}
+        input#rerun-env.env(type="text" v-model="edits.env" spellcheck="false")
+      template(v-if="offered.command")
+        div.field-name
+          label(for="rerun-command") Command
+          span.tooltip.info(tabindex="0" role="img" :aria-label="COMMAND_INFO")
+            | ⓘ
+            span.tooltiptext {{ COMMAND_INFO }}
+        textarea#rerun-command.command(v-model="edits.command" rows="3" spellcheck="false")
 
     div.muted.status(v-if="tree === null") Reading dependents...
     div.error-message(v-else-if="tree === undefined")
@@ -112,6 +118,7 @@ import {
   getTicked, getTickedBelow, getTreeRows, instanceKey, instanceName,
 } from '@/downstream'
 import { showNewRun } from '@/page'
+import store from '@/store'
 
 const CHOICES = [
   {
@@ -125,6 +132,9 @@ const CHOICES = [
     info: 'Reruns every dependent, including ones that succeeded. Jobs set to rerun: never are left out.',
   },
 ]
+
+const COMMAND_INFO =
+  'Runs this command for this one rerun. Its dependents and later runs keep the job\'s command.'
 
 /**
  * Returns the message of an API error reply.
@@ -179,6 +189,7 @@ export default {
   data() {
     return {
       CHOICES,
+      COMMAND_INFO,
       // null until read, undefined if the read failed
       tree: null,
       // the user's tick on rerun this run, which counts while the box is unlocked
@@ -209,6 +220,11 @@ export default {
       set(ticked) {
         this.rootTicked = ticked
       },
+    },
+
+    envInfo() {
+      return 'Runs this run from another env. Its dependents keep their own. ' +
+        `The name must match ${this.offered.env.pattern}.`
     },
 
     instances() {
@@ -254,9 +270,10 @@ export default {
       ).length
     },
 
-    // a page which asked for this run unticked sends nothing until the tree says if it can be
+    // rerun failed sends nothing while the tree is being read, and a page which asked
+    // for this run unticked sends nothing until the tree says if it can be
     held() {
-      return !this.tickRoot && !this.tree
+      return (this.rerunFailed && this.tree === null) || (!this.tickRoot && !this.tree)
     },
 
     downstreamCount() {
@@ -356,6 +373,19 @@ export default {
       }
     },
 
+    /**
+     * Shows why a send failed, as a page error if the panel is gone.
+     *
+     * @param {string} message
+     * @returns {void}
+     */
+    fail(message) {
+      if (this.abort.signal.aborted)
+        store.state.errors.push('rerun ' + this.run.run_id + ': ' + message)
+      else
+        this.error = message
+    },
+
     async send() {
       // a second click can land before the button is disabled
       if (this.sending)
@@ -382,12 +412,13 @@ export default {
       try {
         const response = await fetch(api.getRerunUrl(this.run.run_id), options)
         const reply = response.ok ? await response.json() : await response.text()
-        if (this.abort.signal.aborted)
-          return
         if (!response.ok) {
-          this.error = errorMessage(reply)
+          // a proxy in front of the server may reply with no body
+          this.fail(errorMessage(reply) || 'the server replied with status ' + response.status)
           return
         }
+        if (this.abort.signal.aborted)
+          return
         if (reply.rerun_batch)
           this.$emit('sent', reply.rerun_batch)
         this.close()
@@ -395,8 +426,7 @@ export default {
           showNewRun(this.$router, reply)
       }
       catch (err) {
-        if (!this.abort.signal.aborted)
-          this.error = String(err)
+        this.fail(String(err))
       }
       finally {
         this.sending = false
@@ -519,53 +549,62 @@ fieldset {
 
   .info {
     margin-right: 3ch;
-
-    &:focus .tooltiptext {
-      visibility: visible;
-    }
   }
 
-  // else it wraps at every word, and wider would not fit a narrow screen
+  // keeps the hidden hover from scrolling the panel sideways
   .tooltiptext {
-    width: 24ch;
+    width: 18ch;
   }
 }
 
+.info:focus .tooltiptext {
+  visibility: visible;
+}
+
+// else it wraps at every word, and wider would not fit a narrow screen
+.tooltiptext {
+  width: 24ch;
+  overflow-wrap: anywhere;
+}
+
 .this-run {
-  margin-top: 8px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 1ch;
+  margin-top: 4px;
+  // lines up with the text of rerun this run, past its checkbox
+  padding-left: calc(20px + 1ch);
 
-  .field {
+  // as tall as an input, so that it sits level with the first line of its field
+  .field-name {
     display: flex;
-    align-items: flex-start;
+    justify-content: flex-end;
+    align-items: center;
     gap: 1ch;
-    margin-top: 4px;
-
-    span {
-      width: 9ch;
-      line-height: 28px;
-    }
+    height: 28px;
   }
 
   input, textarea {
-    flex: 1;
+    box-sizing: border-box;
+    width: 100%;
     min-width: 0;
     min-height: 28px;
     font-family: $base-code-font-family;
     font-size: 90%;
   }
 
-  input:disabled {
+  input:disabled, textarea:disabled {
     color: $global-light-color;
   }
 
   textarea {
+    color: $global-color;
     resize: vertical;
     border-color: $global-frame-color;
-  }
-
-  .hint {
-    padding-left: 10ch;
-    overflow-wrap: anywhere;
+    // puts the first line and its start where an input has them
+    padding: 3px 10px;
+    line-height: 20px;
   }
 }
 
@@ -610,6 +649,14 @@ fieldset {
 @media (max-width: 600px) {
   .tree-row {
     flex-wrap: wrap;
+    // indents each wrapped line past the box, so that it starts under the job
+    padding-left: calc(20px + 1ch);
+    // keeps the box on the first line, level with the tree's arrow
+    align-items: flex-start;
+
+    input {
+      margin-left: calc(-16px - 1ch);
+    }
 
     // leaves room for the box only, so that the rest wraps
     .instance {
@@ -619,7 +666,6 @@ fieldset {
     .state {
       order: 1;
       width: auto;
-      padding-left: 3ch;
     }
 
     .run-link {
@@ -632,7 +678,10 @@ fieldset {
   padding: 12px 24px;
   border-top: 1px solid $global-frame-color;
 
+  // a long reply scrolls here, so that the buttons stay in view
   .error-message {
+    max-height: 30vh;
+    overflow: auto;
     margin: 0 0 8px 0;
   }
 

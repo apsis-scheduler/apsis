@@ -70,6 +70,7 @@ import { instanceKey } from '@/downstream'
 import { setTitle } from '@/page'
 import { CHOICE_NAMES, isComplete, sortStates } from '@/runs'
 import store from '@/store'
+import { setSummaryScope } from '@/summary.js'
 
 // ms from the end of one read of an unfinished batch to the next
 const POLL_INTERVAL = 3000
@@ -240,6 +241,12 @@ export default {
       const page = this.page
       if (page.readingRun || this.rerunRun)
         return
+      // needs no read, so it works once the start run is archived
+      const own = this.lastRuns.get(instanceKey(this.batch))
+      if (own) {
+        this.rerunRun = Object.freeze(own)
+        return
+      }
       page.readingRun = true
       const { run_id } = this.batch
       this.request(api.getRunUrl(run_id), {}, ({ runs }) => {
@@ -262,6 +269,8 @@ export default {
   },
 
   created() {
+    // the page reads nothing from the summary, so it takes the smallest scope there is
+    setSummaryScope({types: ['agent_conn']})
     this.initBatch()
   },
 

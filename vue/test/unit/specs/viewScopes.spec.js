@@ -52,12 +52,14 @@ async function go(path) {
 }
 
 describe('view summary scopes', () => {
-  test('jobs, agents, runs, and batches pages', async () => {
+  test('jobs, agents, runs, batches, and batch pages', async () => {
     await go('/jobs')
     await go('/agents')
     await go('/runs')
     await go('/batches')
-    expect(setSummaryScope.mock.calls).toEqual([[JOBS_SCOPE], [JOBS_SCOPE], [windowScope(50)], [BATCHES_SCOPE]])
+    await go('/batches/b1')
+    expect(setSummaryScope.mock.calls).toEqual(
+      [[JOBS_SCOPE], [JOBS_SCOPE], [windowScope(50)], [BATCHES_SCOPE], [{types: ['agent_conn']}]])
   })
 
   test('the runs page follows its query and reloads a stale window, also when shown', async () => {

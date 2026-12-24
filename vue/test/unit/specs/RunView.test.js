@@ -95,12 +95,12 @@ describe('RunView.vue', () => {
       await vm.$nextTick()
       const th = Array.from(vm.$el.querySelectorAll('th'))
         .find(th => th.textContent.trim() === 'rerun changes')
-      return th && Array.from(th.nextElementSibling.children, el => el.textContent.replace(/\s+/g, ' ').trim())
+      return th && Array.from(th.nextElementSibling.children, el => el.textContent.replace(/\u00a0/g, ' ').trim())
     }
     const env = {from: 'stable-1', to: 'stable-2'}
-    const command = {from: ['load', '--date', '2026-12-05'], to: ['load', '--force']}
+    const command = {from: ['load', '--date', '2026-12-05'], to: ['load', '--note', 'two  spaces']}
     const commandLines = [
-      'command from', '[ "load", "--date", "2026-12-05" ]', 'to', '[ "load", "--force" ]',
+      'command from', '[ "load", "--date", "2026-12-05" ]', 'to', '[ "load", "--note", "two  spaces" ]',
     ]
 
     expect(await lines({})).toBe(undefined)
@@ -110,6 +110,9 @@ describe('RunView.vue', () => {
       .toEqual([...commandLines, 'by someone'])
     expect(await lines({rerun_changes: {user: 'someone', env, command}}))
       .toEqual(['env from stable-1 to stable-2', ...commandLines, 'by someone'])
+    // a change of spacing alone still shows
+    expect(Array.from(vm.$el.querySelectorAll('div.code'), el => el.style.whiteSpace))
+      .toEqual(['pre-wrap', 'pre-wrap'])
     vm.$destroy()
   })
 

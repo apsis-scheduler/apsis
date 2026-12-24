@@ -192,4 +192,25 @@ li {
   width: 12ch;
   text-align: right;
 }
+
+// on a narrow screen a deep row eats into its indent to keep its content readable, the arrow
+// stays on the first line and the count of a closed row goes under the content
+@media (max-width: 600px) {
+  li {
+    display: grid;
+    grid-template-columns: 24px minmax(18ch, 1fr);
+    // lets a row too wide for its indent stick out to the left
+    justify-content: end;
+  }
+
+  .toggle {
+    align-self: start;
+    margin-top: 3px;
+  }
+
+  .below {
+    grid-column: 2;
+    width: auto;
+  }
+}
 </style>
