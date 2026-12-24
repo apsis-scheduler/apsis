@@ -1,5 +1,7 @@
 import asyncio
 from collections import defaultdict, namedtuple
+from dataclasses import dataclass
+import functools
 import itertools
 import jinja2
 import logging
@@ -11,6 +13,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator
 
 import ujson
 
+from .exc import SchemaError
 from .states import State, TRANSITIONS, ACTIVE_STATES, to_state
 from .lib.asyn import Publisher
 from .lib.calendar import get_calendar
@@ -60,11 +63,14 @@ class Instance:
     __slots__ = (
         "job_id",
         "args",
+        "_hash",
     )
 
     def __init__(self, job_id, args):
         self.job_id = job_id
         self.args = dict(sorted((str(k), str(v)) for k, v in args.items()))
+        # worked out once since a downstream tree hashes instances many times
+        self._hash = hash(job_id) ^ hash(tuple(self.args.items()))
 
     def __repr__(self):
         return format_ctor(self, self.job_id, self.args)
@@ -75,7 +81,7 @@ class Instance:
         )
 
     def __hash__(self):
-        return hash(self.job_id) ^ hash(tuple(sorted(self.args.items())))
+        return self._hash
 
     def __eq__(self, other):
         return (
@@ -314,6 +320,47 @@ class Run:
         self.state = state
 
 
+@dataclass(eq=False)
+class RunBrief:
+    """The parts of a stored run that a downstream tree reads, named as in `Run`."""
+
+    run_id: str
+    inst: Instance
+    timestamp: Time
+    # just the schedule time, if it has one
+    times: dict[str, Time]
+    state: State
+    # just the state reason
+    meta: dict[str, str | None]
+    conds_json: str | None
+    # expected runs aren't stored
+    expected = False
+
+    @property
+    def upstream(self) -> frozenset[Instance]:
+        """The instances that the run's dependencies name."""
+        try:
+            return _parse_upstream(self.conds_json or "[]")
+        except LookupError as exc:
+            # an unknown type or a missing key
+            raise SchemaError(f"bad condition of {self.run_id}: {exc!r}") from exc
+
+
+# runs of one instance mostly have the same conditions
+@functools.lru_cache(maxsize=4096)
+def _parse_upstream(conds_json: str) -> frozenset[Instance]:
+    """Returns the instances that the dependencies in stored conditions name."""
+    # the conditions import this module
+    from .cond.base import Condition
+    from .cond.dependency import Dependency
+
+    return frozenset(
+        Instance(c["job_id"], c.get("args", {}))
+        for c in ujson.loads(conds_json)
+        if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
+    )
+
+
 def validate_args(run, params):
     """
     Checks that a run's args match job params.
@@ -428,6 +475,8 @@ class RunStore:
         # in-memory storage of scheduled runs that came from a schedule ie not reruns or adhoc runs
         # all runs are not expected unless they came from the scheduler
         self.__expected_runs: dict[str, Run] = {}
+        # the same runs by job id, changed only by __add_expected and __pop_expected
+        self.__job_expected_runs: defaultdict[str, dict[str, Run]] = defaultdict(dict)
 
         # in-memory mirror of runs in an active state (see ACTIVE_STATES).
         # populated on transition-in via update() and on-demand via get()/
@@ -468,7 +517,7 @@ class RunStore:
 
         log.debug(f"new run: {run}")
         if run.expected:
-            self.__expected_runs[run.run_id] = run
+            self.__add_expected(run)
         self.update(run, timestamp)
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
 
@@ -487,7 +536,7 @@ class RunStore:
             self.__run_db.upsert(run)
             self.__summary_db.upsert(run)
             # run is only in expected dict when it was a regularly scheduled run in the in the "scheduled" state
-            self.__expected_runs.pop(run.run_id, None)
+            self.__pop_expected(run.run_id)
 
         # mirror active runs so get() returns the shared object
         if run.state in ACTIVE_STATES:
@@ -509,9 +558,23 @@ class RunStore:
             raise ValueError("removing unexpected runs not supported")
 
         run = self.__expected_runs[run_id]
-        del self.__expected_runs[run_id]
+        self.__pop_expected(run_id)
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, None))
         return run
+
+    def __add_expected(self, run: Run) -> None:
+        """Adds `run` to the expected runs."""
+        self.__expected_runs[run.run_id] = run
+        self.__job_expected_runs[run.inst.job_id][run.run_id] = run
+
+    def __pop_expected(self, run_id: str) -> None:
+        """Removes `run_id` from the expected runs, if it's one."""
+        run = self.__expected_runs.pop(run_id, None)
+        if run is not None:
+            runs = self.__job_expected_runs[run.inst.job_id]
+            del runs[run_id]
+            if not runs:
+                del self.__job_expected_runs[run.inst.job_id]
 
     def archivable(self, run_id) -> bool:
         """
@@ -570,6 +633,12 @@ class RunStore:
         Returns the in-memory runs in active states, including every waiting run.
         """
         return list(self.__active_runs.values())
+
+    def get_expected_runs(self, job_id: str | None = None) -> list[Run]:
+        """Returns the expected runs, which are held only in memory, of `job_id` if not none."""
+        if job_id is None:
+            return list(self.__expected_runs.values())
+        return list(self.__job_expected_runs.get(job_id, {}).values())
 
     # FIXME: Remove `when` from the result; I think we don't use it.
     # FIXME: Remove `since`?
@@ -631,12 +700,17 @@ class RunStore:
         :return:
           `in_memory_list, db_kwargs` for `RunDB.query` or `RunDB.query_paged`.
         """
-        in_memory = itertools.chain(self.__expected_runs.values(), self.__active_runs.values())
-
-        # Check IDs first so we don't match arguments on unrelated runs.
-        if run_ids is not None:
+        # Look up IDs first so we don't walk or match arguments on unrelated runs.
+        if run_ids is None:
+            in_memory = itertools.chain(self.get_expected_runs(job_id), self.__active_runs.values())
+        else:
             run_ids = set(iterize(run_ids))
-            in_memory = (r for r in in_memory if r.run_id in run_ids)
+            in_memory = (
+                runs[i]
+                for runs in (self.__expected_runs, self.__active_runs)
+                for i in run_ids
+                if i in runs
+            )
 
         if job_id is not None:
             in_memory = (r for r in in_memory if r.inst.job_id == job_id)
@@ -700,6 +774,32 @@ class RunStore:
             min_timestamp=min_ts,
         )
         return in_memory_list, db_kwargs
+
+    def get_run_ids(
+        self,
+        job_id: str,
+        *,
+        args: dict[str, str] | None = None,
+        with_args: dict[str, str] | None = None,
+        limit: int,
+    ) -> list[str] | None:
+        """Returns IDs of `job_id` runs in the DB, not expected ones, or none without the index."""
+        if not self.__run_db.has_window_indexes:
+            return None
+        return self.__run_db.query_run_ids(
+            job_id=job_id, args=args, with_args=with_args, limit=limit
+        )
+
+    # the db has every run that isn't expected, in its current state, and no expected ones
+
+    def get_briefs(self, run_ids: Iterable[str]) -> list[RunBrief]:
+        """Returns briefs of `run_ids` in the DB."""
+        return self.__run_db.query_briefs(run_ids)
+
+    def page_briefs(self, job_id: str, *, cursor: str | None, limit: int) -> list[RunBrief]:
+        """Returns briefs of up to `limit` DB runs of `job_id` below `cursor`, newest first."""
+        max_rowid = None if cursor is None else run_number(cursor)
+        return self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit)
 
     def query_page(
         self,
@@ -861,9 +961,7 @@ class RunStore:
         # Note: runs in __active_runs are always persisted in the DB too, so
         # the DB count already reflects them.  Only __expected_runs runs are
         # in-memory-only (scheduled/new, never in the runs table).
-        expected = self.__expected_runs.values()
-        if job_id is not None:
-            expected = (r for r in expected if r.inst.job_id == job_id)
+        expected = self.get_expected_runs(job_id)
         if state is not None:
             states = set(to_state(s) for s in iterize(state))
             expected = (r for r in expected if r.state in states)

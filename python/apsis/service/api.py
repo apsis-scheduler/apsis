@@ -245,7 +245,7 @@ async def job(request, job_id):
     except LookupError:
         return error(f"no job_id {job_id}", status=404)
     job = jobs.get_job(job_id)
-    return response_json(job_to_jso(job, jobs=jobs))
+    return response_json(job_to_jso(job, jobs=jobs, cfg=request.app.apsis.cfg))
 
 
 async def job_runs(request, job_id):
@@ -281,7 +281,7 @@ async def jobs(request):
 
     all_jobs = request.app.apsis.jobs
     jso = [
-        job_to_jso(j, jobs=all_jobs)
+        job_to_jso(j, jobs=all_jobs, cfg=request.app.apsis.cfg)
         for j in all_jobs.get_jobs(ad_hoc=False)
         if label is None or label in j.meta.get("labels")
     ]
@@ -584,6 +584,18 @@ async def run_dependencies(request, run_id):
     return response_json({run_id: deps})
 
 
+@API.route("/runs/<run_id>/downstream")
+async def run_downstream(request: sanic.Request, run_id: str) -> sanic.HTTPResponse:
+    apsis = request.app.apsis
+    try:
+        _, run = apsis.run_store.get(run_id)
+    except LookupError:
+        return error(f"unknown run {run_id}", 404)
+
+    tree = await apsis.get_downstream_tree(run)
+    return response_json(tree.to_jso())
+
+
 @API.route("/runs")
 async def runs(request):
     apsis = request.app.apsis
@@ -727,7 +739,7 @@ async def websocket_summary(request, ws):
                 with Timer(name=f"{prefix} send historical messages", print=log.debug):
                     # Send all jobs.
                     jobs = apsis.jobs.get_jobs(ad_hoc=False)
-                    job_msgs = (messages.make_job(j, jobs=apsis.jobs) for j in jobs)
+                    job_msgs = (messages.make_job(j, jobs=apsis.jobs, cfg=apsis.cfg) for j in jobs)
 
                     # Send all procstar agent conns.
                     try:

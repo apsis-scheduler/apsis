@@ -1,6 +1,9 @@
+from ora import now
 import pytest
 
-from apsis.runs import Instance, _JINJA_ENV, _get_template, template_expand
+from apsis.exc import SchemaError
+from apsis.runs import Instance, RunBrief, _JINJA_ENV, _get_template, template_expand
+from apsis.states import State
 
 # -------------------------------------------------------------------------------
 
@@ -38,3 +41,11 @@ def test_template_expand_matches_jinja(template, literal):
     args = {"value": "expanded"}
     assert isinstance(_get_template(str(template)), str) == literal
     assert template_expand(template, args) == _JINJA_ENV.from_string(str(template)).render(args)
+
+
+@pytest.mark.parametrize("conds", ['[{"type": "gone"}]', '[{"type": "dependency"}]'])
+def test_brief_with_bad_conditions(conds: str) -> None:
+    brief = RunBrief("r1", Instance("a", {}), now(), {}, State.success, {}, conds)
+
+    with pytest.raises(SchemaError, match="bad condition of r1"):
+        _ = brief.upstream

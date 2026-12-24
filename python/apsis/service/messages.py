@@ -1,4 +1,9 @@
+from typing import TYPE_CHECKING
+
 from apsis.lib.api import job_to_jso, run_to_summary_jso
+
+if TYPE_CHECKING:
+    from apsis.jobs import Job, Jobs
 
 # -------------------------------------------------------------------------------
 
@@ -17,17 +22,17 @@ def make_agent_conn_delete(conn_id):
     }
 
 
-def make_job(job, jobs=None):
+def make_job(job: "Job", jobs: "Jobs | None" = None, *, cfg: dict) -> dict:
     return {
         "type": "job",
-        "job": job_to_jso(job, jobs=jobs),
+        "job": job_to_jso(job, jobs=jobs, cfg=cfg),
     }
 
 
-def make_job_add(job, jobs=None):
+def make_job_add(job: "Job", jobs: "Jobs | None" = None, *, cfg: dict) -> dict:
     return {
         "type": "job_add",
-        "job": job_to_jso(job, jobs=jobs),
+        "job": job_to_jso(job, jobs=jobs, cfg=cfg),
     }
 
 

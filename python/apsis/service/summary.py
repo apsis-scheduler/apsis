@@ -185,7 +185,10 @@ async def _send_jobs_and_conns(
                 except LookupError:
                     pass
         for chunk in chunks(jobs, JOB_CHUNK):
-            await _send(ws, [ujson.dumps(messages.make_job(j, jobs=apsis.jobs)) for j in chunk])
+            await _send(
+                ws,
+                [ujson.dumps(messages.make_job(j, jobs=apsis.jobs, cfg=apsis.cfg)) for j in chunk],
+            )
 
     if "agent_conn" in scope.types:
         try:

@@ -17,7 +17,7 @@ from .cond.base import Condition
 from .jobs import jso_to_job, job_to_jso
 from .lib import itr, py
 from .lib.timing import Timer
-from .runs import SUMMARY_PAGE_SIZE, Instance, Run, run_number
+from .runs import SUMMARY_PAGE_SIZE, Instance, Run, RunBrief, run_number
 from .states import State
 from .program import Program, Output, OutputMetadata
 
@@ -273,6 +273,12 @@ def canonical_args_json(args) -> str:
     )
 
 
+def _args_path(param: str) -> str:
+    """Returns the JSON path of `param` in run args."""
+    # escape key for json path to handle dots, quotes, etc
+    return '$."' + param.replace('"', '\\"') + '"'
+
+
 TBL_RUNS = sa.Table(
     "runs",
     METADATA,
@@ -360,6 +366,14 @@ class RunDB:
         ).fetchall()
         return WINDOW_INDEXES <= {name for (name,) in rows}
 
+    def __read(self, sql: str, params: tuple) -> list[tuple]:
+        """Returns the rows of `sql` and then ends any open transaction."""
+        con = self.__connection.connection
+        rows = con.execute(sql, params).fetchall()
+        # a failed write leaves one open, and reading in it blocks checkpoints and later writes
+        con.commit()
+        return rows
+
     @staticmethod
     def __build_where(
         *,
@@ -400,9 +414,7 @@ class RunDB:
         elif with_args is not None:
             with_args = {str(k): str(v) for k, v in with_args.items()}
             for k, v in with_args.items():
-                # escape key for JSON path to handle dots, quotes, etc
-                path = '$."' + k.replace('"', '\\"') + '"'
-                where.append(sa.func.json_extract(TBL_RUNS.c.args, path) == v)
+                where.append(sa.func.json_extract(TBL_RUNS.c.args, _args_path(k)) == v)
         if min_timestamp is not None:
             where.append(TBL_RUNS.c.timestamp >= dump_time(min_timestamp))
         # filter on schedule time from the times json, compared as iso strings
@@ -648,6 +660,64 @@ class RunDB:
             f"→ {len(runs)} runs in {timer.elapsed:.3f}s"
         )
         return runs
+
+    def __query_briefs(self, where: str, params: tuple) -> list[RunBrief]:
+        """Returns a `RunBrief` for each run that sql `where` with `params` picks."""
+        # sql instead of sqlalchemy for performance
+        rows = self.__read(
+            f"SELECT run_id, timestamp, job_id, args, state, {SCHEDULE_TIME_SQL},"
+            f" json_extract(meta, '$.state_reason'), conds FROM runs WHERE {where}",
+            params,
+        )
+        return [
+            RunBrief(
+                run_id,
+                Instance(job_id, ujson.loads(args)),
+                load_time(timestamp),
+                {} if schedule is None else {"schedule": ora.Time(schedule)},
+                State[state],
+                {"state_reason": state_reason},
+                conds,
+            )
+            for run_id, timestamp, job_id, args, state, schedule, state_reason, conds in rows
+        ]
+
+    def query_briefs(self, run_ids: Iterable[str]) -> list[RunBrief]:
+        """Returns the briefs of `run_ids`."""
+        rowids = json.dumps([run_number(i) for i in run_ids])
+        return self.__query_briefs("rowid IN (SELECT value FROM json_each(?))", (rowids,))
+
+    def page_briefs(self, job_id: str, *, max_rowid: int | None, limit: int) -> list[RunBrief]:
+        """Returns the briefs of up to `limit` runs of `job_id` below `max_rowid`, newest first."""
+        max_rowid = 2**63 - 1 if max_rowid is None else max_rowid
+        return self.__query_briefs(
+            "job_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?", (job_id, max_rowid, limit)
+        )
+
+    def query_run_ids(
+        self,
+        *,
+        job_id: str,
+        args: dict[str, str] | None = None,
+        with_args: dict[str, str] | None = None,
+        limit: int,
+    ) -> list[str]:
+        """Returns up to `limit` IDs of `job_id` runs that `query` would match, from the index."""
+        # sql instead of sqlalchemy for performance
+        where, params = ["job_id = ?"], [job_id]
+        if args is not None:
+            where.append("args = ?")
+            params.append(canonical_args_json(args))
+        else:
+            for k, v in (with_args or {}).items():
+                where.append("json_extract(args, ?) = ?")
+                params += (_args_path(k), v)
+        rows = self.__read(
+            "SELECT rowid FROM runs INDEXED BY idx_runs_job_args"
+            f" WHERE {' AND '.join(where)} LIMIT ?",
+            (*params, limit),
+        )
+        return [_make_run_id(rowid) for (rowid,) in rows]
 
     @staticmethod
     def __window_columns(labels: bool) -> str:
