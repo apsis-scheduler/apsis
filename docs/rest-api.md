@@ -106,9 +106,10 @@ response = {
 
 Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
 first run's also has `user`, `time`, the `run_id` asked about with its `job_id`
-and `args`, the `choice`, and `run_ids`, which automatic retries of the batch's
-runs join.  A run summary of a run in a batch has `rerun_batch`, which is that
-metadata without the lists.
+and `args`, the `choice`, `run_ids`, which automatic retries of the batch's runs
+join, and, if a run of the batch waits on another, `pinned`, which maps each run
+that waits to the run IDs it waits on.  A run summary of a run in a batch has
+`rerun_batch`, which is that metadata without `run_ids` and `pinned`.
 
 `apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
 reruns the instances it shows as included.  `--yes` skips the question, and
@@ -154,6 +155,38 @@ Both `current` values come from the job's current command and not from RUN-ID's.
 Each key is there only if you may make that change.  A run ID in the command is
 RUN-ID's.
 
+### List rerun batches
+
+To list rerun batches older than one, however old they are:
+```
+GET /api/v1/rerun_batches?before=BATCH-ID&limit=N
+response = {
+  "batches": [
+    {
+      "id": "bN",
+      "user": "USER",
+      "time": "TIME",
+      "run_id": "RUN-ID",
+      "job_id": "JOB-ID",
+      "args": {"PARAM": "VALUE", ...},
+      "choice": "not-succeeded",
+      "counts": {"STATE": COUNT, ...}
+    },
+    ...
+  ],
+  "more": true
+}
+```
+
+- `batches` are the batches with a number below that of BATCH-ID, newest first.
+  BATCH-ID need not name a batch, so `b999999999999999999` asks for the newest.
+- `run_id`, `job_id`, and `args` are of the run the batch was started from, and
+  `counts` counts the batch's runs by state.
+- `limit` is optional, 50 if not given and at most 200.  `more` is true if there
+  are still older batches.
+- A missing or malformed BATCH-ID, or a `limit` that isn't a positive integer,
+  is a 400.
+
 ### Read a rerun batch
 
 To read a rerun batch:
@@ -164,6 +197,8 @@ response = {
   "user": "USER",
   "time": "TIME",
   "run_id": "RUN-ID",
+  "job_id": "JOB-ID",
+  "args": {"PARAM": "VALUE", ...},
   "choice": "not-succeeded",
   "runs": [
     {
@@ -183,6 +218,7 @@ response = {
 }
 ```
 
+- `run_id`, `job_id`, and `args` are of the run the batch was started from.
 - `runs` are the batch's runs in the order they joined it, including automatic
   retries.  Each is a run summary, as in the runs list, with `pinned`, the runs
   it is pinned to wait on.
@@ -197,10 +233,11 @@ response = {"run_ids": ["RUN-ID", ...]}
 ```
 
 - The newest runs are skipped first, and `run_ids` lists the runs this request
-  skipped, in that order.
+  skipped, in that order.  A retry takes the place of its first attempt in that
+  order.
 - Runs that are starting, running, or stopping are left alone.  Runs that join
   the batch while the request is running, like automatic retries, are skipped
-  too.
+  too, after the rest.
 - A BATCH-ID that doesn't name a rerun batch is a 404.
 
 `apsis batch BATCH-ID` prints the batch as a tree.  With `--cancel` it then asks
@@ -254,7 +291,8 @@ Each INSTANCE is:
 - `run_ids` are the instance's runs, oldest first.
 - `run_id` is the run that decides the instance, which is the newest run that
   is scheduled, waiting, starting, running or stopping, else the newest run,
-  passing over runs the scheduler has only scheduled unless there are no others.
+  passing over runs left in the `new` state and runs the scheduler has only
+  scheduled unless there are no others.
 - `state` is the state of that run, and `state_reason` is the reason for its
   last transition, or null.
 - A run the scheduler has only scheduled doesn't count toward `state`,

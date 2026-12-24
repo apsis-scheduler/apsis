@@ -20,6 +20,8 @@ META_KEY = "rerun_changes"
 _LOG_LENGTH = 100
 # splitting a long word takes seconds and holds up everything else
 _MAX_COMMAND_LENGTH = 100_000
+# a single quoted string, a double quoted string, or an escaped character
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.DOTALL)
 
 
 def _may_change(cfg: dict, user: str | None) -> bool:
@@ -43,6 +45,24 @@ def _get_argv(run_id: str, program: Program) -> list[str]:
     return argv
 
 
+def _join_lines(command: str) -> str:
+    """Returns `command` without the line continuations and backslashes shlex would keep."""
+
+    def join(match: re.Match) -> str:
+        part = match[0]
+        if part == "\\\n":
+            return ""
+        # a shell drops these backslashes in double quotes too
+        if part in {"\\$", "\\`"}:
+            return part[1]
+        # a double quoted string continues lines too
+        if part.startswith('"'):
+            return re.sub(r"\\.", join, part, flags=re.DOTALL)
+        return part
+
+    return _QUOTED.sub(join, command)
+
+
 def _split_command(command: object) -> list[str]:
     """Returns the words of `command`, split as a shell would."""
     # shlex reads stdin when given none
@@ -55,7 +75,7 @@ def _split_command(command: object) -> list[str]:
     try:
         # a lone surrogate can't be passed to a program
         command.encode()
-        words = shlex.split(command)
+        words = shlex.split(_join_lines(command))
     except ValueError as exc:
         raise RunError(f"can't split command: {exc}") from None
     if len(words) == 0 or words[0] == "":

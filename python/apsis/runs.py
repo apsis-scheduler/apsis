@@ -523,7 +523,7 @@ class RunStore:
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
 
     # FIXME: Remove timestamp.
-    def update(self, run, timestamp):
+    def update(self, run: Run, timestamp: Time, *, publish: bool = True) -> None:
         """
         Called when `run` is changed.
 
@@ -546,7 +546,10 @@ class RunStore:
             self.__active_runs.pop(run.run_id, None)
 
         # FIXME: Separate transition() so we don't send this on updates.
-        self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
+        if publish:
+            self.publisher.publish(
+                self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state)
+            )
 
     def remove(self, run_id, *, expected=True):
         """
@@ -892,6 +895,14 @@ class RunStore:
         """Yields pages of summary messages of rerun batch runs in the lookback window."""
         # expected runs are never in a batch
         return self.__summary_db.query(min_timestamp=self.__min_timestamp(), rerun_batches=True)
+
+    def batch_start_summaries(self, before: int, limit: int) -> list[str]:
+        """Returns summary messages of the first runs of rerun batches, with no lookback."""
+        return self.__summary_db.query_batch_starts(before, limit)
+
+    def count_states(self, run_ids: list[str]) -> dict[str, int]:
+        """Returns the number of the runs of `run_ids` in each state."""
+        return self.__run_db.count_states(run_ids)
 
     def expected_summaries(self, job_ids: frozenset[str]) -> list[str]:
         """

@@ -148,7 +148,7 @@ def format_params(params):
 def format_instance(run):
     return (
         f"[job]{run['job_id']}[/]("
-        + ", ".join(f"{k}=[arg]{v}[/]" for k, v in run["args"].items())
+        + ", ".join(f"{k}=[arg]{escape(str(v))}[/]" for k, v in run["args"].items())
         + ")"
     )
 
@@ -382,7 +382,7 @@ def print_batch_tree(batch: dict, con: rich.console.Console) -> None:
 
 
 def print_api_error(err, con):
-    con.print(f"[bold][red]Error:[/] {err}[/] [API status: {err.status}]")
+    con.print(f"[bold][red]Error:[/] {escape(str(err))}[/] [API status: {err.status}]")
 
     try:
         job_errors = err.jso["job_errors"]

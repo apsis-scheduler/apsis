@@ -49,7 +49,11 @@ def main():
 
     def confirm(question: str, console: rich.console.Console) -> None:
         """Asks `question` and exits unless the answer is yes."""
-        if not rich.prompt.Confirm.ask(question, console=console, default=False):
+        try:
+            yes = rich.prompt.Confirm.ask(question, console=console, default=False)
+        except (KeyboardInterrupt, EOFError):
+            yes = False
+        if not yes:
             raise SystemExit(1)
 
     # -------------------------------------------------------------
