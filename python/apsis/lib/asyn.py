@@ -394,6 +394,11 @@ class KeyPublisher:
         else:
             publisher.publish(msg)
 
+    def get_stats(self) -> dict[str, int]:
+        """Returns the stats of all publishers together."""
+        stats = [p.get_stats() for p in list(self.__publishers.values())]
+        return {k: sum(s[k] for s in stats) for k in ("num_subs", "len_queues")}
+
     def close(self, key):
         """
         Closes the publisher for `key`, if any.

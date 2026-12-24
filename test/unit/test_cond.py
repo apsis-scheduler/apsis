@@ -1,14 +1,21 @@
+import asyncio
+from collections.abc import Callable
+import gc
+from pathlib import Path
+
+from ora import now
 import pytest
 
 from apsis.cond import Condition
 from apsis.cond.base import ConstantCondition
-from apsis.cond.dependency import Dependency
+from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.cond.max_running import MaxRunning
 from apsis.cond.skip_duplicate import SkipDuplicate
 from apsis.cond.test import TestThreadPolledCondition
 from apsis.exc import SchemaError
 from apsis.jobs import Job
-from apsis.runs import Run, Instance
+from apsis.runs import Run, RunStore, Instance
+from apsis.sqlite import SqliteDB
 from apsis.states import State
 
 # -------------------------------------------------------------------------------
@@ -299,3 +306,45 @@ def test_dependency_states_order():
     states = [State.skipped, State.error, State.failure, State.success]
     jso = Dependency("testjob0", states=states, exist=states).to_jso()
     assert jso["states"] == jso["exist"] == ["success", "failure", "error", "skipped"]
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.asyncio
+async def test_dependency_wakes_on_its_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    SqliteDB.create(tmp_path / "apsis.db")
+    store = RunStore(SqliteDB.open(tmp_path / "apsis.db"), lookback=None)
+    inst = Instance("up", {"date": "2030-01-01"})
+    upstream = Run(inst)
+    store.add(upstream)
+    cond = (
+        PinnedDependency(inst.job_id, inst.args, run_id=upstream.run_id)
+        if pinned
+        else Dependency(inst.job_id, inst.args)
+    )
+
+    # each check reads the store once
+    checks = []
+    name = "get" if pinned else "query"
+    read = getattr(store, name)
+    monkeypatch.setattr(store, name, lambda *a, **kw: checks.append(1) or read(*a, **kw))
+    wait = asyncio.create_task(cond.wait(store))
+    await asyncio.sleep(0)
+    gc.collect()
+
+    async def wakes(change: Callable[[], object]) -> bool:
+        count = len(checks)
+        change()
+        await asyncio.sleep(0)
+        return len(checks) > count
+
+    expected = Run(inst, expected=True)
+    assert not await wakes(lambda: store.add(Run(Instance("up", {"date": "2030-01-02"}))))
+    # a rerun or a retry is a new run of the instance
+    assert await wakes(lambda: store.add(expected))
+    assert await wakes(lambda: store.remove(expected.run_id))
+    # a transition or a mark by hand updates a run
+    upstream.state = State.success
+    assert await wakes(lambda: store.update(upstream, now()))
+    assert await wait is True
