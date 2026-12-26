@@ -3,6 +3,7 @@ Tests creating a rerun batch while other things happen.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -110,8 +111,14 @@ def _job_runs(apsis: Apsis, job_id: str) -> set[str]:
 
 async def _first_message(apsis: Apsis, job_id: str) -> None:
     """Returns at the first event loop step after a run of `job_id` changes."""
-    with apsis.run_store.publisher.subscription(predicate=lambda m: m.job_id == job_id) as sub:
+    with apsis.run_store.publisher.subscription(Instance(job_id, {})) as sub:
         await anext(sub)
+
+
+async def _next_scheduled(sub: AsyncIterator[Any]) -> None:
+    """Returns once `sub` says that a run is scheduled."""
+    while (await anext(sub)).state != State.scheduled:
+        pass
 
 
 async def _loop_steps(count: int) -> None:
@@ -711,7 +718,7 @@ async def test_adding_to_batch_wakes_no_waiter_on_the_first_run(tmp_path: Path) 
     apsis, _, (a, _, _) = await _make_apsis(tmp_path)
     batch = await apsis.rerun_batch(a, "not-succeeded", include=set())
 
-    with apsis.run_store.publisher.subscription() as sub:
+    with apsis.run_store.publisher.subscription(a.inst) as sub:
         apsis.add_to_batch(batch.batch_id, "r999")
         assert list(sub.drain()) == []
     await apsis.shut_down()
@@ -837,11 +844,9 @@ async def test_cancel_batch_with_a_pending_retry(tmp_path: Path) -> None:
     batch = await apsis.rerun_batch(a, "not-succeeded")
     new_a, new_b, new_c, new_d = batch.run_ids
     # b fails once a runs, and its retry joins the batch
-    with apsis.run_store.publisher.subscription(
-        predicate=lambda m: m.job_id == "b" and m.state == State.scheduled
-    ) as sub:
+    with apsis.run_store.publisher.subscription(Instance("b", {})) as sub:
         await apsis.start(apsis.run_store.get(new_a)[1])
-        await anext(sub)
+        await _next_scheduled(sub)
     retry = db.run_db.get(new_a).meta["rerun_batch"]["run_ids"][-1]
 
     run_ids = await apsis.cancel_batch(batch.batch_id, user="alice")

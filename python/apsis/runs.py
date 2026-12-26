@@ -16,7 +16,7 @@ import ujson
 
 from .exc import SchemaError
 from .states import State, TRANSITIONS, ACTIVE_STATES, to_state, to_states
-from .lib.asyn import Publisher
+from .lib.asyn import KeyPublisher
 from .lib.calendar import get_calendar
 from .lib.itr import chunks
 from .lib.memo import memoize
@@ -474,7 +474,7 @@ class RunStore:
     - Satisfies run queries.
     """
 
-    Message = namedtuple("Message", ("run_id", "job_id", "args", "state"))
+    Message = namedtuple("Message", ("run_id", "state"))
 
     def __init__(self, db, *, lookback: float | None):
         """
@@ -503,9 +503,9 @@ class RunStore:
         self.__label_jobs: defaultdict[str, set[str]] = defaultdict(set)
         self.__label_jobs_loaded = False
 
-        # Publisher for run transitions.  Messages are `Message` objects;
+        # Publisher for run transitions by instance.  Messages are `Message` objects;
         # `state` is none if the run is removed.
-        self.publisher = Publisher()
+        self.publisher = KeyPublisher()
 
     def __min_timestamp(self) -> Time | None:
         """
@@ -534,7 +534,7 @@ class RunStore:
         if run.expected:
             self.__add_expected(run)
         self.update(run, timestamp)
-        self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
+        self.publisher.publish(run.inst, self.Message(run.run_id, run.state))
 
     # FIXME: Remove timestamp.
     def update(self, run: Run, timestamp: Time, *, publish: bool = True) -> None:
@@ -561,9 +561,7 @@ class RunStore:
 
         # FIXME: Separate transition() so we don't send this on updates.
         if publish:
-            self.publisher.publish(
-                self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state)
-            )
+            self.publisher.publish(run.inst, self.Message(run.run_id, run.state))
 
     def remove(self, run_id, *, expected=True):
         """
@@ -577,7 +575,7 @@ class RunStore:
 
         run = self.__expected_runs[run_id]
         self.__pop_expected(run_id)
-        self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, None))
+        self.publisher.publish(run.inst, self.Message(run.run_id, None))
         return run
 
     def __add_expected(self, run: Run) -> None:
