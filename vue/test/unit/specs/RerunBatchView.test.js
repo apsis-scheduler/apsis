@@ -150,7 +150,7 @@ describe('rerun batch page', () => {
       [0, 'r101', 'prices/load(date=2026-12-05)', 'success'],
       [0, 'r102', 'options/build(date=2026-12-05)', 'failure'],
       [1, 'r103', 'options/process(date=2026-12-05)', 'skipped'],
-      [2, 'r104', 'options/report(date=2026-12-05)also waits on r99, r101', 'success'],
+      [2, 'r104', 'options/report(date=2026-12-05)', 'success'],
     ])
     expect(find('li a').getAttribute('href')).toBe('/runs/r101')
   })

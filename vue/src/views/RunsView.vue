@@ -15,7 +15,7 @@ div
 
 <script>
 import { clamp, intersection, isEqual } from 'lodash'
-import { STATES, argsToArray, arrayToArgs, isRunWindowStale } from '@/runs'
+import { STATES, argsToArray, arrayToArgs, isRunWindowStale, joinWords, splitWords } from '@/runs'
 import RunsList from '@/components/RunsList'
 import store from '@/store.js'
 import { reloadSummaryScope, setSummaryScope, windowScope } from '@/summary.js'
@@ -90,7 +90,6 @@ export default {
      * Converts the query part of a URL to a query object for RunsList.
      */
     urlToQuery(url) {
-      const splitWords = (param) => param ? param.split(',') : null
       const states = intersection(splitWords(url.states), STATES)
       const show = parseInt(url.show)
       return {
@@ -120,7 +119,6 @@ export default {
           url[param] = val.toString().trim()
       }
 
-      const joinWords = (words) => words !== null ? words.join(',') : undefined
       set('path', query.path || undefined)
       set('keywords', joinWords(query.keywords))
       set('labels', joinWords(query.labels))

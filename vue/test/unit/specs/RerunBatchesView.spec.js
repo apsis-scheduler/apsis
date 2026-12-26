@@ -1,4 +1,5 @@
 import Vue from 'vue'
+import Router from 'vue-router'
 import { clearRunState, processMsgs } from '@/runs'
 import store from '@/store.js'
 import RerunBatchesView from '@/views/RerunBatchesView'
@@ -6,6 +7,8 @@ import RerunBatchesView from '@/views/RerunBatchesView'
 jest.mock('@/summary.js', () => Object.assign(
   {}, require.requireActual('@/summary.js'), {setSummaryScope: jest.fn()},
 ))
+
+Vue.use(Router)
 
 Vue.component('router-link', {
   props: ['to'],
@@ -35,10 +38,12 @@ function rows(vm) {
 
 describe('RerunBatchesView', () => {
   let vm
+  let router
 
   beforeEach(() => {
+    router = new Router({mode: 'abstract'})
     clearRunState(store.state)
-    vm = new (Vue.extend(RerunBatchesView))().$mount()
+    vm = new (Vue.extend(RerunBatchesView))({router}).$mount()
   })
 
   afterEach(() => {
@@ -71,9 +76,9 @@ describe('RerunBatchesView', () => {
     )
     await vm.$nextTick()
 
-    const job = 'prices/load(date=2026-12-05)'
+    const job = 'prices/load date=2026-12-05'
     expect(rows(vm)).toEqual([
-      ['b50', 'prices/start(date=2026-12-04)', '2026-12-22 18:12:00', 'someone', '1 error'],
+      ['b50', 'prices/start date=2026-12-04', '2026-12-22 18:12:00', 'someone', '1 error'],
       ['b9', job, '2026-12-22 18:12:00', 'someone', '2 success'],
     ])
     const link = vm.$el.querySelector('tbody a')
@@ -89,6 +94,111 @@ describe('RerunBatchesView', () => {
     receive(run('r9', 'success', header('b9')), run('r10', 'running', {id: 'b9'}), run('r11', 'waiting', {id: 'b9'}))
     await vm.$nextTick()
     expect(counts()).toEqual([['1 waiting1 running1 success']])
+  })
+
+  const ids = () => rows(vm).map(cells => cells[0])
+
+  // types in the job search box, without pressing enter
+  async function search(text) {
+    const input = vm.$el.querySelector('input')
+    input.value = text
+    input.dispatchEvent(new Event('input', {bubbles: true}))
+    await vm.$nextTick()
+  }
+
+  it('keeps the batches whose job id has every word typed', async () => {
+    receive(
+      run('r9', 'success', header('b9')),
+      run('r50', 'success', {...header('b50'), job_id: 'prices/start'}),
+    )
+    await vm.$nextTick()
+
+    await search('PRI sta')
+    expect(ids()).toEqual(['b50'])
+
+    await search('load start')
+    expect(vm.$el.textContent).toContain('No batches match.')
+    expect(vm.$el.querySelector('table')).toBe(null)
+
+    await search('')
+    expect(ids()).toEqual(['b50', 'b9'])
+  })
+
+  it('keeps the batches with every clicked arg until it is clicked again', async () => {
+    const batch = (id, date, region) =>
+      run('r' + id, 'success', {...header(id), args: {date, region}})
+    receive(
+      batch('b1', '2026-12-05', 'us'),
+      batch('b2', '2026-12-04', 'us'),
+      batch('b3', '2026-12-05', 'eu'),
+    )
+    await vm.$nextTick()
+
+    const argsOf = (id, selector = '.run-arg') => {
+      const row = Array.from(vm.$el.querySelectorAll('tbody tr'))
+        .find(tr => tr.querySelector('a').textContent.trim() === id)
+      return Array.from(row.querySelectorAll(selector))
+    }
+    const click = async (id, text) => {
+      argsOf(id).find(el => el.textContent === text).click()
+      await vm.$nextTick()
+    }
+    const selected = id => argsOf(id, '.run-arg.selected').map(el => el.textContent)
+
+    await click('b2', 'region=us')
+    expect(ids()).toEqual(['b2', 'b1'])
+
+    await click('b1', 'date=2026-12-05')
+    expect(ids()).toEqual(['b1'])
+    expect(selected('b1')).toEqual(['date=2026-12-05', 'region=us'])
+
+    await click('b1', 'region=us')
+    expect(ids()).toEqual(['b3', 'b1'])
+    expect(selected('b1')).toEqual(['date=2026-12-05'])
+
+    await click('b1', 'date=2026-12-05')
+    expect(ids()).toEqual(['b3', 'b2', 'b1'])
+  })
+
+  it('starts from the filters in the url and keeps them there as they change', async () => {
+    const batch = (id, job_id, region) =>
+      run('r' + id, 'success', {...header(id), job_id, args: {region}})
+    receive(
+      batch('b1', 'prices/load', 'us'),
+      batch('b2', 'prices/start', 'us'),
+      batch('b3', 'prices/start', 'eu'),
+    )
+    vm.$destroy()
+    router.push({query: {keywords: 'prices,start', args: 'region=us'}})
+    const replace = jest.spyOn(router, 'replace')
+    vm = new (Vue.extend(RerunBatchesView))({router}).$mount()
+    await vm.$nextTick()
+    const input = vm.$el.querySelector('input')
+    expect(input.value).toBe('prices start')
+    expect(ids()).toEqual(['b2'])
+
+    vm.$el.querySelector('.run-arg.selected').click()
+    await vm.$nextTick()
+    await search(' load ')
+    expect(input.value).toBe(' load ')
+    vm.$el.querySelector('tbody .run-arg').click()
+    await vm.$nextTick()
+    await search('')
+    vm.$el.querySelector('.run-arg.selected').click()
+    await vm.$nextTick()
+
+    // as the navbar link and back do
+    router.push({query: {keywords: 'start', args: 'region=eu'}})
+    await vm.$nextTick()
+    expect([input.value, ids()]).toEqual(['start', ['b3']])
+
+    expect(replace.mock.calls.map(([to]) => to.query)).toEqual([
+      {keywords: 'prices,start'},
+      {keywords: 'load'},
+      {keywords: 'load', args: 'region=us'},
+      {args: 'region=us'},
+      {},
+    ])
   })
 
   describe('Show older', () => {
@@ -125,7 +235,7 @@ describe('RerunBatchesView', () => {
       expect(rows(vm).map(cells => [cells[0], cells[4]]))
         .toEqual([['b90', '1 success'], ['b50', '1 success1 failure'], ['b30', '2 failure'], ['b20', '2 failure']])
       expect(rows(vm)[2])
-        .toEqual(['b30', 'prices/start(date=2026-12-04)', '2026-12-22 18:12:00', 'someone', '2 failure'])
+        .toEqual(['b30', 'prices/start date=2026-12-04', '2026-12-22 18:12:00', 'someone', '2 failure'])
       expect([button().textContent.trim(), button().disabled]).toEqual(['Show older', false])
 
       // batches showing up below the last page do not move the cursor, and rows already shown stay
@@ -142,6 +252,37 @@ describe('RerunBatchesView', () => {
         ['b10', '2 failure'], ['b5', '1 success'],
       ])
       expect(button()).toBe(null)
+    })
+
+    it('reads on past the batches filtered out until one passes or there are no more', async () => {
+      const load = {...older('b20'), job_id: 'prices/load'}
+      global.fetch
+        .mockReturnValueOnce(Promise.resolve(reply([older('b30')], true)))
+        .mockReturnValueOnce(Promise.resolve(reply([load], true)))
+        .mockReturnValueOnce(Promise.resolve(reply([older('b10')], true)))
+        .mockReturnValueOnce(Promise.resolve(reply([older('b5')], false)))
+      await search('load')
+
+      button().click()
+      await settle()
+      expect(ids()).toEqual(['b20'])
+      expect(urls().length).toBe(2)
+
+      button().click()
+      await settle()
+      expect(ids()).toEqual(['b20'])
+      expect(urls().length).toBe(4)
+      expect(button()).toBe(null)
+
+      // leaving the page while a page is being read ends the reading
+      vm.$destroy()
+      vm = new (Vue.extend(RerunBatchesView))({router}).$mount()
+      global.fetch.mockReturnValueOnce(Promise.resolve(reply([older('b30')], true)))
+      await vm.$nextTick()
+      button().click()
+      vm.$destroy()
+      await settle()
+      expect(urls().length).toBe(5)
     })
 
     it('shows why a load failed and can be clicked again', async () => {
