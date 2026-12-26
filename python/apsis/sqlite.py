@@ -473,7 +473,8 @@ class RunDB:
     def __query_runs(conn, expr):
         return RunDB.__decode_rows(conn.execute(TBL_RUNS_SELECT.where(expr)))
 
-    def upsert(self, run):
+    def upsert(self, run: Run, *, summary_db: "RunSummaryDB | None" = None) -> None:
+        """Saves `run`, with its summary in the same commit if `summary_db` is not none."""
         assert not run.expected
         rowid = run_number(run.run_id)
 
@@ -527,8 +528,6 @@ class RunDB:
             """,
                 values,
             )
-            con.commit()
-            run._rowid = values[-1]
 
         else:
             assert run._rowid == rowid
@@ -554,7 +553,13 @@ class RunDB:
             )
             # We should have updated one row.
             assert con.total_changes == changes + 1
-            con.commit()
+
+        # commits the run with its summary, or rolls both back if that fails
+        with con:
+            if summary_db is not None:
+                summary_db.upsert(run, commit=False)
+        # only once committed, so that a failed insert can be tried again
+        run._rowid = rowid
 
     def get(self, run_id):
         try:
@@ -695,7 +700,7 @@ class RunDB:
     def query_unmet(
         self, dependencies: Sequence[tuple[Instance, Set[State]]], *, busy: Set[State]
     ) -> list[tuple[Instance, Set[State]]]:
-        """Returns the instance and states pairs with runs, none in one of the states or `busy`."""
+        """Returns the instance and states pairs with no run in one of the states or `busy`."""
         values = json.dumps(
             [
                 (i.job_id, canonical_args_json(i.args), [s.name for s in states | busy])
@@ -704,14 +709,11 @@ class RunDB:
             ensure_ascii=False,
         )
         # one statement that seeks idx_runs_job_args for each pair, stopping at a run that counts
-        runs = (
-            "SELECT 1 FROM runs WHERE job_id = json_extract(pair.value, '$[0]')"
-            " AND args = json_extract(pair.value, '$[1]')"
-        )
         rows = self.__read(
             "SELECT key FROM json_each(?) AS pair WHERE NOT EXISTS"
-            f" ({runs} AND state IN (SELECT value FROM json_each(pair.value, '$[2]')))"
-            f" AND EXISTS ({runs})",
+            " (SELECT 1 FROM runs WHERE job_id = json_extract(pair.value, '$[0]')"
+            " AND args = json_extract(pair.value, '$[1]')"
+            " AND state IN (SELECT value FROM json_each(pair.value, '$[2]')))",
             (values,),
         )
         return [dependencies[k] for (k,) in rows]
@@ -879,17 +881,6 @@ class RunDB:
         ).fetchone()
         return (None, None, None, 0) if row is None else row
 
-    def count_states(self, run_ids: Iterable[str]) -> dict[str, int]:
-        """Returns the number of the runs of `run_ids` in each state, skipping missing runs."""
-        # sql instead of sqlalchemy for performance
-        rows = self.__read(
-            "SELECT state, count(*) FROM runs"
-            " WHERE rowid IN (SELECT CAST(substr(value, 2) AS INTEGER) FROM json_each(?))"
-            " GROUP BY state",
-            (json.dumps(list(run_ids)),),
-        )
-        return dict(rows)
-
     def count_runs(
         self,
         *,
@@ -919,15 +910,19 @@ class RunDB:
 # -------------------------------------------------------------------------------
 
 
-# rerun batch of a run summary, written the same as idx_run_summary_batch
+# rerun batch of a run summary, written the same as idx_run_summary_batch_member
 SUMMARY_BATCH_SQL = "json_extract(payload, '$.run_summary.rerun_batch')"
 
 # only the first run of a batch has a time, and its number is the batch's
 SUMMARY_BATCH_START_SQL = "json_extract(payload, '$.run_summary.rerun_batch.time') IS NOT NULL"
-SUMMARY_BATCH_NUMBER_SQL = "CAST(substr(run_id, 2) AS INTEGER)"
+SUMMARY_RUN_NUMBER_SQL = "CAST(substr(run_id, 2) AS INTEGER)"
+
+# batch id and state of a run summary, written the same as idx_run_summary_batch_member
+SUMMARY_BATCH_ID_SQL = "json_extract(payload, '$.run_summary.rerun_batch.id')"
+SUMMARY_STATE_SQL = "json_extract(payload, '$.run_summary.state')"
 
 # indexes that rerun batch queries name
-BATCH_INDEXES = {"idx_run_summary_batch", "idx_run_summary_batch_start"}
+BATCH_INDEXES = {"idx_run_summary_batch_start", "idx_run_summary_batch_member"}
 
 
 class RunSummaryDB:
@@ -941,17 +936,19 @@ class RunSummaryDB:
         # this is benchmarked to improve full query time by 1.5x and allows streaming sorted rows before the query
         # completes
         sa.Index("idx_timestamp", "timestamp"),
-        # just the runs in a rerun batch, so listing them doesn't read every summary
-        sa.Index(
-            "idx_run_summary_batch",
-            "timestamp",
-            sqlite_where=sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"),
-        ),
         # just the first run of each batch, so a page of batches reads only its own
         sa.Index(
             "idx_run_summary_batch_start",
-            sa.text(SUMMARY_BATCH_NUMBER_SQL),
+            sa.text(SUMMARY_RUN_NUMBER_SQL),
             sqlite_where=sa.text(SUMMARY_BATCH_START_SQL),
+        ),
+        # the runs of each batch, with their states so counting them reads no rows
+        sa.Index(
+            "idx_run_summary_batch_member",
+            sa.text(SUMMARY_BATCH_ID_SQL),
+            "timestamp",
+            sa.text(SUMMARY_STATE_SQL),
+            sqlite_where=sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"),
         ),
     )
 
@@ -963,7 +960,7 @@ class RunSummaryDB:
         ).fetchall()
         self.has_batch_index = {name for (name,) in rows} >= BATCH_INDEXES
 
-    def upsert(self, run: Run) -> None:
+    def upsert(self, run: Run, *, commit: bool = True) -> None:
         from .service.messages import make_run_summary
 
         payload = ujson.dumps(make_run_summary(run))
@@ -982,13 +979,12 @@ class RunSummaryDB:
             """,
             (run.run_id, dump_time(run.timestamp), payload),
         )
-        self.__connection.connection.commit()
+        if commit:
+            self.__connection.connection.commit()
 
-    def query(
-        self, min_timestamp: ora.Time | None = None, *, rerun_batches: bool = False
-    ) -> Iterator[list[str]]:
+    def query(self, min_timestamp: ora.Time | None = None) -> Iterator[list[str]]:
         """
-        Yields pages of run summary payloads newest first, batch runs only if `rerun_batches`.
+        Yields run summary payloads newest first, one list per DB page.
         """
         # Use independent paged queries to prevent holding a read cursor across the yield, which seems to cause
         # write-lock errors when paired with litestream. Note that his problem isn't fully understood and hasn't been
@@ -998,30 +994,15 @@ class RunSummaryDB:
         # fetch from a static snapshot; when summary timestamps are updated mid-iteration they will be missing from the
         # query. This is ok because the websocket summary endpoint replays all new updates during the query using the
         # summary publisher.
-        timestamp, payload = self.TABLE.c.timestamp, self.TABLE.c.payload
-        select = sa.select(timestamp, payload)
-        if rerun_batches and self.has_batch_index:
-            # sqlalchemy has no indexed by for sqlite, so the table is text and the columns bare
-            timestamp, payload = sa.column("timestamp"), sa.column("payload")
-            select = (
-                sa.select(timestamp, payload)
-                .select_from(sa.text("run_summary INDEXED BY idx_run_summary_batch"))
-                .where(sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"))
-            )
-        elif rerun_batches:
-            # null outside a batch so that a page still reads a fixed number of rows
-            batch = sa.func.json_extract(payload, "$.run_summary.rerun_batch")
-            select = sa.select(timestamp, sa.case((batch.is_not(None), payload)))
-
         max_ts = None
         while True:
             with self.__engine.begin() as conn:
-                stmt = select
+                stmt = sa.select(self.TABLE.c.timestamp, self.TABLE.c.payload)
                 if min_timestamp is not None:
-                    stmt = stmt.where(timestamp >= dump_time(min_timestamp))
+                    stmt = stmt.where(self.TABLE.c.timestamp >= dump_time(min_timestamp))
                 if max_ts is not None:
-                    stmt = stmt.where(timestamp < max_ts)
-                stmt = stmt.order_by(timestamp.desc())
+                    stmt = stmt.where(self.TABLE.c.timestamp < max_ts)
+                stmt = stmt.order_by(self.TABLE.c.timestamp.desc())
                 stmt = stmt.limit(SUMMARY_PAGE_SIZE)
                 rows = conn.execute(stmt).fetchall()
 
@@ -1030,7 +1011,7 @@ class RunSummaryDB:
 
             max_ts = rows[-1][0]
             count = len(rows)
-            payloads = [r[1] for r in rows if r[1] is not None]
+            payloads = [r[1] for r in rows]
             del rows
 
             yield payloads
@@ -1041,21 +1022,45 @@ class RunSummaryDB:
 
     def query_batch_starts(self, before: int, limit: int) -> list[str]:
         """Returns first run summaries of the `limit` newest batches numbered below `before`."""
-        index = "INDEXED BY idx_run_summary_batch_start" if self.has_batch_index else ""
         # archiving removes runs but keeps their summaries, so skip batches whose first run is gone
         stmt = sa.text(f"""
             SELECT payload
-            FROM run_summary {index}
-            WHERE {SUMMARY_BATCH_START_SQL} AND {SUMMARY_BATCH_NUMBER_SQL} < :before
+            FROM run_summary INDEXED BY idx_run_summary_batch_start
+            WHERE {SUMMARY_BATCH_START_SQL} AND {SUMMARY_RUN_NUMBER_SQL} < :before
               AND EXISTS (
                   SELECT 1 FROM runs
                   WHERE runs.rowid = CAST(substr(run_summary.run_id, 2) AS INTEGER)
               )
-            ORDER BY {SUMMARY_BATCH_NUMBER_SQL} DESC
+            ORDER BY {SUMMARY_RUN_NUMBER_SQL} DESC
             LIMIT :limit
         """)
         with self.__engine.begin() as conn:
             return [p for (p,) in conn.execute(stmt, {"before": before, "limit": limit})]
+
+    def __query_batch(
+        self, column: str, batch_id: str, clause: str = "", params: tuple = ()
+    ) -> list[str]:
+        """Returns `column` of each run of rerun batch `batch_id` that `clause` keeps."""
+        # the first condition is the index's, so that sqlite can use it
+        rows = self.__connection.connection.execute(
+            f"SELECT {column} FROM run_summary INDEXED BY idx_run_summary_batch_member"
+            f" WHERE {SUMMARY_BATCH_SQL} IS NOT NULL AND {SUMMARY_BATCH_ID_SQL} = ? {clause}",
+            (batch_id, *params),
+        )
+        return [v for (v,) in rows]
+
+    def query_batch_run_ids(self, batch_id: str, since: ora.Time | None = None) -> list[str]:
+        """Returns the run IDs of rerun batch `batch_id` changed at or after `since`, by number."""
+        return self.__query_batch(
+            "run_id",
+            batch_id,
+            f"AND timestamp >= ? ORDER BY {SUMMARY_RUN_NUMBER_SQL}",
+            (float("-inf") if since is None else dump_time(since),),
+        )
+
+    def query_batch_states(self, batch_id: str) -> list[str]:
+        """Returns the state of each run of rerun batch `batch_id`."""
+        return self.__query_batch(SUMMARY_STATE_SQL, batch_id)
 
     def get_payloads(self, run_ids: Iterable[str]) -> dict[str, str]:
         """
