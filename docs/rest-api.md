@@ -149,9 +149,6 @@ response = {
   are still older batches.
 - A malformed BATCH-ID, or a `limit` that isn't a positive integer, is a 400.
 
-`apsis batches` prints the newest of these, and takes `--before BATCH-ID`,
-`--limit N`, and `--format json|yaml`.
-
 ### Read a rerun batch
 
 To read a rerun batch:
