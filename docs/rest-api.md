@@ -132,6 +132,9 @@ request = {"changes": {"env": "NAME"}}
 - A user who may not rerun with changes is a 403.
 - Any other refusal is a 400 with the reason.
 
+`apsis rerun RUN-ID --env NAME` does the same, and works with `--downstream`,
+but not with `--dry-run` or `--downstream-only`.
+
 To rerun a run with its command edited:
 ```
 POST /api/v1/runs/RUN-ID/rerun
@@ -143,6 +146,9 @@ request = {"changes": {"command": "STRING"}}
 - `env` may be sent with `command`, in which case it applies to the first word of
   the edited command.
 - `STRING` can be at most 100,000 characters.
+
+`apsis rerun RUN-ID --command STRING` does the same for one RUN-ID, with the same
+limits on flags as `--env`.
 
 To find what you may change on a rerun of a run:
 ```

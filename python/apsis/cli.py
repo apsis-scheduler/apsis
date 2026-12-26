@@ -8,6 +8,7 @@ import logging
 from ora import now, Time
 import random
 import rich.console
+import rich.markup
 import rich.prompt
 import sys
 import ujson
@@ -18,6 +19,7 @@ import apsis.downstream
 import apsis.jobs
 import apsis.lib.argparse
 import apsis.lib.itr
+from apsis.lib.json import nkey
 import apsis.lib.logging
 from apsis.states import State
 import apsis.service.client
@@ -214,11 +216,17 @@ def main():
     # --- command: rerun ----------------------------------------------
 
     def cmd_rerun(client, args):
+        changes = nkey("env", args.env) | nkey("command", args.command) or None
+        if args.command is not None and len(args.run_id) > 1:
+            parser.error("--command takes one RUN-ID")
         if args.downstream is not None:
             if len(args.run_id) > 1:
                 parser.error("--downstream takes one RUN-ID")
             if args.dry_run and (args.yes or args.downstream_only):
                 parser.error("--dry-run can't be used with --yes or --downstream-only")
+            for flag in ("env", "command"):
+                if getattr(args, flag) is not None and (args.dry_run or args.downstream_only):
+                    parser.error(f"--{flag} can't be used with --dry-run or --downstream-only")
             if not (args.dry_run or args.yes or sys.stdin.isatty()):
                 parser.error("--downstream needs --yes when not on a terminal")
             (run_id,) = args.run_id
@@ -234,7 +242,9 @@ def main():
             tree_con = con if args.format is None else apsis.cmdline.get_console(stderr=True)
             apsis.cmdline.print_downstream(tree, args.downstream, tree_con)
             if not args.yes:
-                root = "" if args.downstream_only else "the run and "
+                on_env = "" if args.env is None else f" on env {rich.markup.escape(args.env)}"
+                edited = "" if args.command is None else " with its command edited"
+                root = "" if args.downstream_only else f"the run{on_env}{edited} and "
                 count = tree["counts"][args.downstream]
                 confirm(f"rerun {root}{count} downstream instances?", tree_con)
             # nothing downstream that the printed tree left out gets rerun
@@ -244,7 +254,11 @@ def main():
                 if n["choices"][args.downstream]["included"]
             ]
             batch = client.rerun_batch(
-                run_id, args.downstream, include=include, rerun_root=not args.downstream_only
+                run_id,
+                args.downstream,
+                include=include,
+                rerun_root=not args.downstream_only,
+                changes=changes,
             )["rerun_batch"]
             if args.format is None:
                 apsis.cmdline.print_rerun_batch(batch, con)
@@ -255,7 +269,7 @@ def main():
             if getattr(args, flag):
                 parser.error(f"--{flag.replace('_', '-')} needs --downstream")
 
-        runs = [client.rerun(r) for r in args.run_id]
+        runs = [client.rerun(r, changes=changes) for r in args.run_id]
         for run in runs:
             if args.format is None:
                 apsis.cmdline.print_run(run, con)
@@ -281,6 +295,8 @@ def main():
         help="rerun the downstream runs but not RUN-ID itself",
     )
     cmd.add_argument("--yes", action="store_true", help="don't ask before rerunning downstream")
+    cmd.add_argument("--env", metavar="NAME", help="rerun RUN-ID on env NAME")
+    cmd.add_argument("--command", metavar="STRING", help="rerun RUN-ID with STRING as its command")
     add_dump_format_option(cmd)
 
     # --- command: run ------------------------------------------------

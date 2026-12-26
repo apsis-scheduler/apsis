@@ -482,8 +482,18 @@ class Client:
         async with get_ws_msgs(url) as msgs:
             yield (ujson.loads(m) async for m in msgs)
 
-    def rerun(self, run_id):
-        (run,) = self.__post("/api/v1/runs", run_id, "rerun", data={})["runs"].values()
+    def __post_rerun(self, run_id: str, data: dict) -> dict:
+        """Posts a rerun of `run_id`, not sending changes to a server that would ignore them."""
+        if "changes" in data:
+            try:
+                self.__get("/api/v1/runs", run_id, "rerun_changes")
+            except requests.exceptions.JSONDecodeError:
+                # a server without the route answers with the web page
+                raise APIError(404, "this server can't rerun with changes", {}) from None
+        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+
+    def rerun(self, run_id: str, *, changes: dict[str, str] | None = None) -> dict:
+        (run,) = self.__post_rerun(run_id, nkey("changes", changes))["runs"].values()
         return run
 
     def rerun_batch(
@@ -493,6 +503,7 @@ class Client:
         *,
         include: list[dict] | None = None,
         rerun_root: bool = True,
+        changes: dict[str, str] | None = None,
     ) -> dict:
         """
         Reruns `run_id` and its downstream instances as one rerun batch.
@@ -500,10 +511,12 @@ class Client:
         :param include:
           The only downstream instances that may be rerun, each with `job_id`
           and `args`, or `None` for all.
+        :param changes:
+          What to change on `run_id` only, such as `env`.
         """
         data = {"downstream": choice, "rerun_root": rerun_root}
-        data |= nkey("include", include)
-        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+        data |= nkey("include", include) | nkey("changes", changes)
+        return self.__post_rerun(run_id, data)
 
     def get_rerun_batch(self, batch_id: str) -> dict:
         """

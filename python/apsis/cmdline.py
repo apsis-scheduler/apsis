@@ -119,7 +119,7 @@ def format_jso(jso, indent=0):
     wid = 12 - indent
     keys = (k for k in jso if k not in {"str"})
     keys = apsis.lib.py.to_front(keys, ("type",))
-    return "\n".join(f"{ind}[key]{k:{wid}s}:[/] {jso[k]}" for k in keys)
+    return "\n".join(f"{ind}[key]{k:{wid}s}:[/] {escape(str(jso[k]))}" for k in keys)
 
 
 def print_cond(cond, con, *, verbosity=0):
@@ -131,7 +131,7 @@ def print_cond(cond, con, *, verbosity=0):
 
 def format_program(program, *, verbosity=0, indent=0):
     return (
-        f"{program['type']}: [bold]{program['str']}[/]"
+        f"{program['type']}: [bold]{escape(program['str'])}[/]"
         if verbosity < 1
         else format_jso(program, indent=indent)
     )
@@ -228,7 +228,7 @@ def print_run_log(run_log, con):
     table.add_column("time", style="time")
     table.add_column("message")
     for h in run_log:
-        table.add_row(format_time(Time(h["timestamp"])), h["message"])
+        table.add_row(format_time(Time(h["timestamp"])), escape(h["message"]))
     con.print(table)
 
 
