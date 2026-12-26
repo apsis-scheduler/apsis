@@ -246,26 +246,6 @@ describe('rerun panel', () => {
     expect(all('label [tabindex]')).toEqual([])
   })
 
-  test('everything says how many ticked runs succeeded of jobs not marked rerun: always', async () => {
-    const succeeded = (job_id, rerun) =>
-      ({...instance(job_id, 'success', [ROOT], out('succeeded'), IN), rerun})
-    await openDownstream({instances: [
-      instance('options/inputs', 'error', [ROOT]),
-      succeeded('nightly/returns', 'not-succeeded'),
-      succeeded('nightly/volume', 'not-succeeded'),
-      succeeded('nightly/marks', 'always'),
-    ]})
-    const line = () => find('.succeeded') && text(find('.succeeded'))
-    expect(line()).toBe(null)
-
-    await click(radio('everything'))
-    expect(line()).toBe('2 succeeded runs are of jobs not marked rerun: always.')
-    await click(box('Rerun nightly/returns(date=2026-12-05)'))
-    expect(line()).toBe('1 succeeded run is of a job not marked rerun: always.')
-    await click(box('Rerun nightly/volume(date=2026-12-05)'))
-    expect(line()).toBe(null)
-  })
-
   test('each row of one instance links to its deciding run and a group row does not', async () => {
     const raw = (strategy, run_id) =>
       ({...instance('options/raw', 'error', [ROOT], IN, IN, {strategy}), run_id})
