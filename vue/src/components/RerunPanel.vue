@@ -70,9 +70,6 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
               | ⓘ
               span.tooltiptext {{ option.info }}
             span {{ tree.counts[option.value] }} {{ tree.counts[option.value] === 1 ? 'run' : 'runs' }}
-          div.warning.succeeded(v-if="succeededCount > 0")
-            | {{ succeededCount }} succeeded {{ succeededCount === 1 ? 'run is of a job' : 'runs are of jobs' }}
-            |  not marked rerun: always.
 
         div.waits(v-if="waitSummary")
           button.warning.icon-button.row-centered(
@@ -308,13 +305,6 @@ export default {
 
     waitSummary() {
       return getWaitSummary(this.rerunRoot ? this.tree.root : null, this.instances, this.ticked)
-    },
-
-    // ticked instances which succeeded and whose job isn't marked to rerun then
-    succeededCount() {
-      return this.instances.filter(i =>
-        i.state === 'success' && i.rerun !== 'always' && this.ticked.has(instanceKey(i))
-      ).length
     },
 
     // rerun failed sends nothing while the tree is being read, and a page which asked
