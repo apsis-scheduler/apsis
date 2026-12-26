@@ -13,8 +13,8 @@ div.tree
     li(
       v-for="item in items.slice(0, limit)"
       :key="item.row.key"
-      :style="{ paddingLeft: item.depth * 24 + 'px' }"
     )
+      span.indent(:style="{ width: item.depth * 24 + 'px' }")
       button.toggle(
         v-if="item.below > 0 && !filtering"
         :aria-label="(item.open ? 'Collapse ' : 'Expand ') + item.row.job_id"
@@ -47,6 +47,8 @@ export default {
     // where `parent` is the key of the row this one sits under, if any, and a
     // `folded` row starts closed
     rows: {type: Array, required: true},
+    // the number of rows in the end, for a tree shown before it has them all
+    size: Number,
   },
 
   components: {
@@ -55,7 +57,7 @@ export default {
   },
 
   data() {
-    const openByDefault = this.rows.length <= OPEN_ROWS_LIMIT
+    const openByDefault = (this.size || this.rows.length) <= OPEN_ROWS_LIMIT
     const folded = this.rows.filter(row => openByDefault && row.folded)
     return {
       filter: '',
@@ -159,8 +161,11 @@ ul {
   padding: 0;
 }
 
+// the indent stops growing where it would leave the content less than its minimum width, which
+// is larger on a wide row
 li {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) 24px minmax(min(clamp(48ch, 60%, 58ch), 100% - 24px - 12ch), 1fr) auto;
   align-items: center;
   min-height: 30px;
   border-bottom: 1px solid $apsis-grid-color;
@@ -174,8 +179,12 @@ li {
   color: $global-light-color;
 }
 
+// else it sticks out of its column once that stops growing
+.indent {
+  max-width: 100%;
+}
+
 .toggle {
-  flex: none;
   width: 24px;
   padding: 0;
   border: none;
@@ -183,24 +192,19 @@ li {
 }
 
 .content {
-  flex: 1;
   min-width: 0;
 }
 
 .below {
-  flex: none;
   width: 12ch;
   text-align: right;
 }
 
-// on a narrow screen a deep row eats into its indent to keep its content readable, the arrow
-// stays on the first line and the count of a closed row goes under the content
-@media (max-width: 600px) {
+// on a narrow screen the arrow stays on the first line and the count of a closed row goes under
+// the content, which wraps and so can be narrower
+@media (max-width: 700px) {
   li {
-    display: grid;
-    grid-template-columns: 24px minmax(18ch, 1fr);
-    // lets a row too wide for its indent stick out to the left
-    justify-content: end;
+    grid-template-columns: minmax(0, max-content) 24px minmax(min(24ch, 100% - 24px), 1fr);
   }
 
   .toggle {
@@ -209,7 +213,7 @@ li {
   }
 
   .below {
-    grid-column: 2;
+    grid-column: 3;
     width: auto;
   }
 }

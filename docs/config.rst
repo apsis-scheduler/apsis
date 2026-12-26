@@ -252,6 +252,8 @@ Waiting
 
 `waiting.max_time` limits the time, in seconds, a single run can be in the
 waiting state.  After this time, Apsis transitions the run to the error state.
+Waiting on a `pinned_dependency` in a rerun batch has no limit, and for a run with
+any the time is counted from when the last one passes.
 
 
 Types

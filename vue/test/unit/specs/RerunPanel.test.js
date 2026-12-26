@@ -56,15 +56,29 @@ async function press(key) {
   await flush()
 }
 
+// a copy of an element without its hidden hovers
+function shown(el) {
+  const copy = el.cloneNode(true)
+  copy.querySelectorAll('.tooltiptext').forEach(hover => hover.remove())
+  return copy
+}
+
+// the text, label and hover lines of each note with a hover
+const notes = () => all('.job-names').map(el => [
+  text(shown(el)),
+  el.getAttribute('aria-label'),
+  Array.from(el.querySelectorAll('.tooltiptext > div'), text),
+])
+
 // depth, box and text of each tree row, where `!` marks a box that can't be clicked
 function rows() {
   return all('li').map(li => {
     const input = li.querySelector('input')
     const mark = input.indeterminate ? '~' : input.checked ? 'x' : ' '
     return [
-      parseInt(li.style.paddingLeft) / 24,
+      parseInt(li.querySelector('.indent').style.width) / 24,
       '[' + mark + ']' + (input.disabled ? '!' : ''),
-      parts(li.querySelector('.instance > div')),
+      parts(shown(li.querySelector('.instance > div'))),
     ].join(' ')
   })
 }
@@ -74,7 +88,7 @@ const out = (reason, parent = null) => ({included: false, reason, parent})
 const id = (job_id, args = DATE) => ({job_id, args})
 
 function instance(job_id, state, parents, choice = IN, everything = choice, args = DATE) {
-  const choices = {'not-succeeded': choice, always: choice, everything}
+  const choices = {'not-succeeded': choice, everything}
   return {job_id, args, state, parents, choices, rerun: 'not-succeeded', run_id: 'r9'}
 }
 
@@ -97,19 +111,16 @@ function tree(fields) {
   return ok({
     root: {...ROOT, state: 'failure', rerun: 'not-succeeded'},
     instances: INSTANCES,
-    counts: {'not-succeeded': 5, always: 5, everything: 6},
+    counts: {'not-succeeded': 5, everything: 6},
     ...fields,
   })
 }
 
-const EMPTY = {instances: [], counts: {'not-succeeded': 0, always: 0, everything: 0}}
+const EMPTY = {instances: [], counts: {'not-succeeded': 0, everything: 0}}
 // the run's instance has succeeded, so rerun this run can be unticked
 const SUCCEEDED = {root: {...ROOT, state: 'success', rerun: 'not-succeeded'}}
 
-const batch = (count, changed = []) => ok({
-  show_run_id: 'r2',
-  rerun_batch: {id: 'b2', run_ids: Array.from({length: count}, (_, i) => 'r' + (i + 2)), changed},
-})
+const batch = () => ok({show_run_id: 'r2', rerun_batch: {id: 'b2', planned: 6, creating: true}})
 
 async function open(response) {
   // a click in jsdom doesn't move focus
@@ -208,11 +219,11 @@ describe('rerun panel', () => {
       '0 [x] options/inputs(date=2026-12-05)',
       '1 [x] options/raw x2',
       '0 [x] symbols/check(date=2026-12-05)',
-      '1 [x] report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05)',
-      '0 [ ]! symbols/sweep(date=2026-12-05) rerun: never',
-      '1 [ ]! books/transfers(date=2026-12-05) needs symbols/sweep(date=2026-12-05), which isn\'t being rerun',
-      '0 [ ]! nightly/returns(date=2026-12-05) succeeded',
-      '0 [ ]! deploy/model(date=2026-12-05) in flight',
+      '1 [x] report/funding(date=2026-12-05)',
+      '0 [ ]! symbols/sweep(date=2026-12-05) never rerun in bulk',
+      '1 [ ]! books/transfers(date=2026-12-05) needs symbols/sweep',
+      '0 [ ]! nightly/returns(date=2026-12-05)',
+      '0 [ ]! deploy/model(date=2026-12-05)',
       '0 [ ]! loop/feed(date=2026-12-05) in a dependency cycle',
     ])
     expect(all('li .state .name').map(text)).toEqual(
@@ -285,19 +296,41 @@ describe('rerun panel', () => {
   test('unticking a row unticks what depends on it through any parent, until ticked again', async () => {
     await openDownstream()
     await click(box('Rerun options/inputs(date=2026-12-05)'))
-    const needs = 'needs options/inputs(date=2026-12-05), which isn\'t being rerun'
+    const needs = 'needs options/inputs'
     expect(rows().slice(0, 4)).toEqual([
       '0 [ ] options/inputs(date=2026-12-05)',
       '1 [ ]! options/raw x2 ' + needs,
       '0 [x] symbols/check(date=2026-12-05)',
-      '1 [ ]! report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05) ' + needs,
+      '1 [ ]! report/funding(date=2026-12-05) ' + needs,
     ])
     expect(footer()).toEqual(['this run + 1 dependent', 'Rerun 2'])
 
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    const several = 'needs 2 jobs that aren\'t being rerun'
+    expect(rows()[3]).toBe('1 [ ]! report/funding(date=2026-12-05) ' + several)
+    const names = ['symbols/check', 'options/inputs']
+    expect(notes()).toEqual([[several, several + ', symbols/check, options/inputs', names]])
+
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
     await click(box('Rerun options/inputs(date=2026-12-05)'))
-    expect(rows()[3]).toBe(
-      '1 [x] report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05)')
+    expect(rows()[3]).toBe('1 [x] report/funding(date=2026-12-05)')
     expect(footer()).toEqual(['this run + 5 dependents', 'Rerun 6'])
+
+    // a parent the choice leaves out is not named or counted
+    await click(button('Cancel'))
+    await openDownstream({instances: [
+      instance('books/load', 'error', [ROOT]),
+      instance('books/check', 'success', [id('books/load')], out('succeeded'), IN),
+      instance('books/report', 'error', [id('books/check')]),
+      instance('books/close', 'error', [id('books/load'), id('books/check')]),
+    ]})
+    await click(box('Rerun books/load(date=2026-12-05)'))
+    expect(rows()).toEqual([
+      '0 [ ] books/load(date=2026-12-05)',
+      '1 [ ]! books/check(date=2026-12-05)',
+      '2 [ ]! books/report(date=2026-12-05) needs books/load',
+      '1 [ ]! books/close(date=2026-12-05) needs books/load',
+    ])
   })
 
   test('a group opens into its instances and ticks, unticks and partly ticks them', async () => {
@@ -329,16 +362,100 @@ describe('rerun panel', () => {
     expect(footer()).toEqual(['this run + 3 dependents', 'Rerun 4'])
   })
 
+  test('a row or the run says what it waits on outside the rerun, ticked or not', async () => {
+    const feeds = Array.from({length: 10}, (_, i) => 'prices/feed_' + i)
+    const root = {
+      ...ROOT,
+      state: 'failure',
+      rerun: 'not-succeeded',
+      waits_on: feeds.map(job_id => id(job_id)),
+    }
+    const closes = [id('books/close', {region: 'us'}), id('books/close', {region: 'eu'})]
+    const sweep = instance('symbols/sweep', 'failure', [ROOT], out('never'))
+    await openDownstream({
+      root,
+      instances: [
+        {...instance('options/inputs', 'error', [ROOT]), waits_on: closes},
+        {...sweep, waits_on: [id('books/close')]},
+      ],
+    })
+
+    const waits = 'waits on books/close outside this rerun'
+    expect(rows()).toEqual([
+      '0 [x] options/inputs(date=2026-12-05) ' + waits,
+      '0 [ ]! symbols/sweep(date=2026-12-05) never rerun in bulk ' + waits,
+    ])
+    const several = 'waits on 10 jobs outside this rerun'
+    expect(text(shown(find('.root-notes')))).toBe(several)
+    const lines = [...feeds.slice(0, 8), 'and 2 more']
+    expect(notes()).toEqual([[several, several + ', ' + lines.join(', '), lines]])
+    const note = find('.job-names')
+    expect([note.getAttribute('tabindex'), note.getAttribute('role')]).toEqual(['0', 'img'])
+  })
+
+  test('one line sums up what the runs to rerun wait on outside the rerun', async () => {
+    const waits = (...job_ids) => job_ids.map(job_id => id(job_id))
+    const root = {...SUCCEEDED.root, waits_on: waits('books/close')}
+    const closes = [id('books/close', {region: 'us'}), id('books/close', {region: 'eu'})]
+    const waiting = (job_id, parent, waits_on) =>
+      ({...instance(job_id, 'error', [parent]), waits_on})
+    const sweep = instance('symbols/sweep', 'failure', [ROOT], out('never'))
+    const instances = [
+      waiting('options/inputs', ROOT, [...closes, id('symbols/list')]),
+      waiting('symbols/check', ROOT, waits('books/close')),
+      waiting('report/funding', id('options/inputs'), waits('prices/feed')),
+      {...sweep, waits_on: waits('books/holidays')},
+    ]
+    await openDownstream({root, instances})
+
+    const line = () => find('.waits button')
+    const jobs = () => all('.waits-jobs > div')
+      .map(el => [el.querySelector('a').getAttribute('href'), parts(el)])
+    expect(text(line())).toBe('4 runs wait on 3 jobs outside this rerun')
+    expect(line().getAttribute('aria-expanded')).toBe('false')
+    expect(jobs()).toEqual([])
+    await click(line())
+    expect(line().getAttribute('aria-expanded')).toBe('true')
+    expect(jobs()).toEqual([
+      ['/job/books/close', 'books/close 3 runs'],
+      ['/job/prices/feed', 'prices/feed 1 run'],
+      ['/job/symbols/list', 'symbols/list 1 run'],
+    ])
+
+    // unticking a row also unticks what depends on it
+    await click(box('Rerun options/inputs(date=2026-12-05)'))
+    expect(text(line())).toBe('2 runs wait on 1 job outside this rerun')
+    expect(jobs()).toEqual([['/job/books/close', 'books/close 2 runs']])
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    expect(text(line())).toBe('This run waits on 1 job outside this rerun')
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    await click(rootBox())
+    expect(text(line())).toBe('1 run waits on 1 job outside this rerun')
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    expect(find('.waits')).toBe(null)
+
+    // a reply from an older server has no waits_on
+    await click(button('Cancel'))
+    await openDownstream()
+    expect(find('.waits')).toBe(null)
+  })
+
   test('a group that can not be ticked shows the reason its instances share', async () => {
     const never = strategy => instance(
       'options/raw', 'error', [ROOT], out('never'), out('never'), {strategy})
     const left = (strategy, reason) => instance(
       'symbols/check', 'error', [ROOT], out(reason), out(reason), {strategy})
-    await openDownstream(
-      {instances: [never('x'), never('y'), left('x', 'never'), left('y', 'cycle')]})
+    // a group of mixed states has no state label
+    const busy = (strategy, state) => instance(
+      'deploy/model', state, [ROOT], out('in-flight'), out('in-flight'), {strategy})
+    await openDownstream({instances: [
+      never('x'), never('y'), left('x', 'never'), left('y', 'cycle'),
+      busy('x', 'running'), busy('y', 'waiting'),
+    ]})
     expect(rows()).toEqual([
-      '0 [ ]! options/raw x2 rerun: never',
+      '0 [ ]! options/raw x2 never rerun in bulk',
       '0 [ ]! symbols/check x2',
+      '0 [ ]! deploy/model x2 in flight',
     ])
   })
 
@@ -364,7 +481,7 @@ describe('rerun panel', () => {
     expect(footer()).toEqual(['this run + 6 dependents', 'Rerun 7'])
   })
 
-  test('sending includes the ticked rows and shows a notice linking to the batch', async () => {
+  test('sending includes the ticked rows and goes to the page of the batch', async () => {
     await openDownstream()
     await click(box('Rerun symbols/check(date=2026-12-05)'))
     await click(box('Rerun 2 instances of options/raw'))
@@ -381,18 +498,13 @@ describe('rerun panel', () => {
       include: [id('options/inputs'), id('nightly/returns')],
       rerun_root: true,
     })
+    // what the rerun covers can't change under a refusal that is still on its way
+    expect([downstreamBox(), ...all('input[type=radio]')].map(i => i.disabled)).toEqual([true, true, true])
 
-    sent.resolve(batch(3, [id('options/inputs'), id('nightly/returns')]))
+    sent.resolve(batch())
     await flush()
     expect(panel()).toBe(null)
-    expect(router.currentRoute.path).toBe('/runs/r1')
-    expect(document.activeElement).toBe(find('button.rerun'))
-    expect(text(find('.notice'))).toBe(
-      'Started rerun batch b2 with 3 runs. 2 instances were left alone since they changed.')
-    expect(find('.notice a').getAttribute('href')).toBe('/batches/b2')
-
-    await click(find('.notice button[aria-label="Dismiss"]'))
-    expect(find('.notice')).toBe(null)
+    expect(router.currentRoute.fullPath).toBe('/batches/b2')
   })
 
   test('unticking rerun this run sends only what is downstream', async () => {
@@ -412,24 +524,21 @@ describe('rerun panel', () => {
       ],
       rerun_root: false,
     })
-
-    sent.resolve(batch(1, [id('options/inputs')]))
-    await flush()
-    expect(text(find('.notice'))).toBe(
-      'Started rerun batch b2 with 1 run. 1 instance was left alone since it changed.')
   })
 
-  test('the notice leaves out changes when there are none and goes with the run page', async () => {
-    await openDownstream()
-    await click(submit())
-    await respond('/r1/rerun', batch(6))
-    expect(text(find('.notice'))).toBe('Started rerun batch b2 with 6 runs.')
+  test('the panel says the job has an unfinished run in a batch, with or without dependents', async () => {
+    const line = () => find('.in-batch') && text(find('.in-batch'))
+    await openDownstream({root: {...ROOT, state: 'waiting', rerun_batch: null}})
+    expect(line()).toBe(null)
+    await click(button('Cancel'))
 
-    await open()
-    await router.push('/runs/r2')
-    await flush()
-    expect(panel()).toBe(null)
-    expect(find('.notice')).toBe(null)
+    await open(tree({root: {...ROOT, state: 'waiting', rerun_batch: 'b7'}}))
+    const warning = 'This job has an unfinished run in rerun batch b7. ' +
+      'Rerunning this run alone won\'t wait for that batch\'s upstream.'
+    expect(line()).toBe(warning)
+    expect(find('.in-batch a').getAttribute('href')).toBe('/batches/b7')
+    await click(downstreamBox())
+    expect(line()).toBe(warning)
   })
 
   test('a failed tree read still allows a plain rerun', async () => {
@@ -484,6 +593,16 @@ describe('rerun panel', () => {
     await flush()
     expect(text(find('.footer .error-message'))).toBe('Error: offline')
     expect(router.currentRoute.path).toBe('/runs/r1')
+  })
+
+  test('a refusal is cleared once the choice changes or rerun dependents is unticked', async () => {
+    await openDownstream()
+    for (const change of [() => radio('everything'), downstreamBox]) {
+      await click(submit())
+      await respond('/r1/rerun', failed('{"error": "no runs to create"}'))
+      await click(change())
+      expect(find('.footer .error-message')).toBe(null)
+    }
   })
 
   test('a refusal that names a rerun batch links to its page', async () => {

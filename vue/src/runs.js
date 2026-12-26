@@ -251,9 +251,8 @@ export const OPERATIONS = {
 
 // how the batch page says what each rerun batch choice reran
 export const CHOICE_NAMES = {
-  'not-succeeded': 'reran failed dependents',
-  'always': 'reran failed dependents and ones marked always',
-  'everything': 'reran all dependents',
+  'not-succeeded': 'failed dependents',
+  'everything': 'all dependents',
 }
 
 export function sortStates(states) {
@@ -297,6 +296,26 @@ export function arrayToArgs(arr) {
       args[el.slice(0, i)] = el.slice(i + 1)
   }
   return args
+}
+
+/**
+ * Splits a URL query value into words.
+ *
+ * @param {string | null | undefined} param
+ * @returns {string[] | null} the words, or null for no value
+ */
+export function splitWords(param) {
+  return param ? param.split(',') : null
+}
+
+/**
+ * Joins words into a URL query value.
+ *
+ * @param {string[] | null} words
+ * @returns {string | undefined} the value, or undefined for no words
+ */
+export function joinWords(words) {
+  return words !== null ? words.join(',') : undefined
 }
 
 /**
