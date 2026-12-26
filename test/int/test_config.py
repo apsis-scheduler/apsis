@@ -38,7 +38,7 @@ def test_rerun_config(tmp_path: Path, config: str, rerun: str) -> None:
 def test_invalid_rerun_config(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     path.write_text("rerun: {job_default: sometimes}")
-    match = "rerun.job_default must be one of always, not-succeeded, never"
+    match = "rerun.job_default must be one of not-succeeded, never"
     with pytest.raises(ValueError, match=match):
         apsis.config.load(path)
 
