@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
+from heapq import heapify, heappop, heappush
 from ora import Time
 from typing import NamedTuple
 
@@ -148,20 +149,29 @@ def get_left_out(
     left_out = {n.inst: LeftOut(r) for n in downstream if (r := get_reason(n)) is not None}
     failed = {n.inst for n in downstream if not n.in_flight and n.state != State.success}
 
-    def blocks(parent: Instance, node: Node) -> bool:
-        # a succeeded instance needs every parent rerun and others only the failed ones
-        return parent in left_out and (node.state == State.success or parent in failed)
+    # a succeeded instance needs every parent rerun and others only the failed ones
+    needs = [
+        n.parents if n.state == State.success else [p for p in n.parents if p in failed]
+        for n in downstream
+    ]
+    # walk positions of the nodes that need each instance
+    needed_by = defaultdict(list)
+    for i, parents in enumerate(needs):
+        for parent in parents:
+            needed_by[parent].append(i)
 
-    # a parent may come later in walk order so repeat until nothing changes
-    changed = True
-    while changed:
-        changed = False
-        for node in downstream:
-            if node.inst not in left_out:
-                parent = next((p for p in node.parents if blocks(p, node)), None)
-                if parent is not None:
-                    left_out[node.inst] = LeftOut("needs-parent", parent)
-                    changed = True
+    # nodes to leave out, ordered as if passing over all of them until nothing changes, since
+    # that order picks which parent is named
+    pending = [(0, i) for inst in left_out for i in needed_by[inst]]
+    heapify(pending)
+    while pending:
+        sweep, i = heappop(pending)
+        inst = downstream[i].inst
+        if inst not in left_out:
+            left_out[inst] = LeftOut("needs-parent", next(p for p in needs[i] if p in left_out))
+            # a node earlier in walk order waits for the next pass
+            for j in needed_by[inst]:
+                heappush(pending, (sweep + (j < i), j))
     return left_out
 
 
