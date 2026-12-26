@@ -1,0 +1,577 @@
+<template lang="pug">
+div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
+  div.header
+    div.row-centered
+      h2#rerun-panel-title Rerun {{ run.run_id }}
+      button.close.icon-button(aria-label="Close" :disabled="sending" @click="close")
+        CloseIcon
+    div.run.row-centered.wrap-job
+      JobWithArgs(:job-id="run.job_id" :args="run.args")
+      State(:state="run.state" name)
+
+  div.body
+    label.check.row-centered
+      input.root(type="checkbox" v-model="rerunRoot" :disabled="rootLocked")
+      | Rerun this run
+    div.warning(v-if="tree && tree.root.rerun === 'never'")
+      | This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.
+
+    div.muted.status(v-if="tree === null") Reading dependents...
+    div.error-message(v-else-if="tree === undefined")
+      | Couldn't read the dependents{{ held ? '.' : ', so only this run can be rerun.' }}
+    template(v-else-if="tree.instances.length > 0")
+      div.downstream
+        label.check.row-centered
+          input(type="checkbox" v-model="downstream")
+          | Rerun dependents
+
+      template(v-if="downstream")
+        fieldset(aria-label="Dependents to rerun")
+          div.choice.row-centered(v-for="option in CHOICES" :key="option.value")
+            label.check.row-centered
+              input(type="radio" name="rerun-choice" :value="option.value" v-model="choice")
+              span.name {{ option.name }}
+            //- outside the label, so that a click on it doesn't pick the choice
+            span.tooltip.info(tabindex="0" role="img" :aria-label="option.info")
+              | ⓘ
+              span.tooltiptext {{ option.info }}
+            span {{ tree.counts[option.value] }} {{ tree.counts[option.value] === 1 ? 'run' : 'runs' }}
+          div.warning.succeeded(v-if="succeededCount > 0")
+            | {{ succeededCount }} succeeded {{ succeededCount === 1 ? 'run is of a job' : 'runs are of jobs' }}
+            |  not marked rerun: always.
+
+        RunTree(:rows="rows")
+          template(slot="row" slot-scope="{ row, open }")
+            div.tree-row.row-centered
+              input(
+                type="checkbox"
+                v-tick="checkboxes[row.key]"
+                :disabled="checkboxes[row.key].disabled"
+                :aria-label="label(row)"
+                @change="click(row)"
+              )
+              div.instance.wrap-job
+                div(v-if="row.members.length === 1")
+                  JobWithArgs(:job-id="row.job_id" :args="row.members[0].args")
+                  div.muted.also(v-if="row.members[0].parents.length > 1")
+                    | also depends on {{ otherParents(row.members[0]) }}
+                  div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
+                div(v-else)
+                  Job(:job-id="row.job_id")
+                  span.times x{{ row.members.length }}
+                  div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
+              Run(v-if="row.members.length === 1" :run-id="row.members[0].run_id")
+              div.state
+                State(v-if="row.state" :state="row.state" name)
+                div.muted.to-rerun(v-if="!open && tickedBelow[row.key]")
+                  | {{ tickedBelow[row.key] }} to rerun
+
+  div.footer
+    div.error-message(v-if="error" role="alert")
+      BatchMessage(:message="error")
+    div.actions.row-centered
+      span.summary {{ summary }}
+      button.cancel(:disabled="sending" @click="close") Cancel
+      button.submit(:disabled="total === 0 || sending || held" @click="send") {{ sending ? 'Starting...' : 'Rerun ' + total }}
+
+</template>
+
+<script>
+import { isEmpty } from 'lodash'
+
+import * as api from '@/api'
+import BatchMessage from '@/components/BatchMessage'
+import CloseIcon from '@/components/icons/CloseIcon'
+import Job from '@/components/Job'
+import JobWithArgs from '@/components/JobWithArgs'
+import Run from '@/components/Run'
+import RunTree from '@/components/RunTree'
+import State from '@/components/State'
+import {
+  clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getInclude, getReasons, getRowReasons,
+  getTicked, getTickedBelow, getTreeRows, instanceKey, instanceName,
+} from '@/downstream'
+import { showNewRun } from '@/page'
+import store from '@/store'
+
+const CHOICES = [
+  {
+    value: 'not-succeeded',
+    name: 'Failed',
+    info: 'Reruns the dependents that failed, errored or were skipped.',
+  },
+  {
+    value: 'everything',
+    name: 'Everything',
+    info: 'Reruns every dependent, including ones that succeeded. Jobs set to rerun: never are left out.',
+  },
+]
+
+/**
+ * Returns the message of an API error reply.
+ *
+ * @param {string} text - the reply body
+ * @returns {string}
+ */
+function errorMessage(text) {
+  try {
+    return JSON.parse(text).error || text
+  }
+  catch (err) {
+    return text
+  }
+}
+
+export default {
+  name: 'RerunPanel',
+  props: {
+    // the run to rerun
+    run: {type: Object, required: true},
+    // opens with rerun downstream ticked
+    rerunFailed: Boolean,
+    // whether rerun this run starts ticked, if it can be unticked
+    tickRoot: {type: Boolean, default: true},
+  },
+
+  components: {
+    BatchMessage,
+    CloseIcon,
+    Job,
+    JobWithArgs,
+    Run,
+    RunTree,
+    State,
+  },
+
+  directives: {
+    /**
+     * Sets a checkbox on every render, since a click changes it on its own.
+     *
+     * @param {HTMLInputElement} el
+     * @param {{value: {checked: boolean, indeterminate: boolean}}} binding
+     * @returns {void}
+     */
+    tick(el, { value }) {
+      el.checked = value.checked
+      el.indeterminate = value.indeterminate
+    },
+  },
+
+  data() {
+    return {
+      CHOICES,
+      // null until read, undefined if the read failed
+      tree: null,
+      // the user's tick on rerun this run, which counts while the box is unlocked
+      rootTicked: this.tickRoot,
+      downstream: this.rerunFailed,
+      choice: CHOICES[0].value,
+      // keys of the instances the user unticked
+      unticked: [],
+      sending: false,
+      error: null,
+    }
+  },
+
+  computed: {
+    // rerun this run can only be left out if the run's instance has succeeded
+    rootLocked() {
+      return !this.tree || this.tree.root.state !== 'success'
+    },
+
+    rerunRoot: {
+      get() {
+        return this.rootLocked || this.rootTicked
+      },
+      set(ticked) {
+        this.rootTicked = ticked
+      },
+    },
+
+    instances() {
+      return this.tree ? this.tree.instances : []
+    },
+
+    rows() {
+      return getTreeRows(this.instances)
+    },
+
+    dependents() {
+      return getDependentKeys(this.instances)
+    },
+
+    blocked() {
+      return getBlocked(this.dependents, this.unticked)
+    },
+
+    ticked() {
+      return getTicked(this.instances, this.choice, this.unticked, this.blocked)
+    },
+
+    tickedBelow() {
+      return getTickedBelow(this.rows, this.ticked)
+    },
+
+    checkboxes() {
+      const checkboxes = {}
+      for (const row of this.rows)
+        checkboxes[row.key] = getCheckbox(
+          row.members, this.choice, this.dependents, this.unticked, this.blocked, this.ticked)
+      return checkboxes
+    },
+
+    reasons() {
+      return getRowReasons(this.rows, getReasons(this.instances, this.choice, this.blocked))
+    },
+
+    // ticked instances which succeeded and whose job isn't marked to rerun then
+    succeededCount() {
+      return this.instances.filter(i =>
+        i.state === 'success' && i.rerun !== 'always' && this.ticked.has(instanceKey(i))
+      ).length
+    },
+
+    // rerun failed sends nothing while the tree is being read, and a page which asked
+    // for this run unticked sends nothing until the tree says if it can be
+    held() {
+      return (this.rerunFailed && this.tree === null) || (!this.tickRoot && !this.tree)
+    },
+
+    downstreamCount() {
+      return this.downstream ? this.ticked.size : 0
+    },
+
+    total() {
+      return this.downstreamCount + (this.rerunRoot ? 1 : 0)
+    },
+
+    summary() {
+      const parts = []
+      if (this.rerunRoot)
+        parts.push('this run')
+      if (this.downstreamCount > 0)
+        parts.push(this.downstreamCount + (this.downstreamCount === 1 ? ' dependent' : ' dependents'))
+      return parts.join(' + ') || 'nothing to rerun'
+    },
+  },
+
+  methods: {
+    /**
+     * Returns the label of a row's checkbox.
+     *
+     * @param {{job_id: string, members: Object[]}} row
+     * @returns {string}
+     */
+    label({job_id, members}) {
+      return members.length === 1
+        ? 'Rerun ' + instanceName(members[0])
+        : 'Rerun ' + members.length + ' instances of ' + job_id
+    },
+
+    /**
+     * Returns the names of the parents an instance isn't drawn under.
+     *
+     * @param {{parents: Object[]}} instance
+     * @returns {string}
+     */
+    otherParents({parents}) {
+      return parents.slice(1).map(instanceName).join(', ')
+    },
+
+    /**
+     * Ticks or unticks the instances of a row.
+     *
+     * @param {{key: string}} row
+     * @returns {void}
+     */
+    click({key}) {
+      this.unticked = clickCheckbox(this.unticked, this.checkboxes[key])
+    },
+
+    close() {
+      this.$emit('close')
+      this.opener.focus()
+    },
+
+    /**
+     * Closes on the escape key.
+     *
+     * @param {KeyboardEvent} event
+     * @returns {void}
+     */
+    onKeydown(event) {
+      // a tree's filter box clears itself on escape
+      const inField = event.target.matches('.tree .controls input')
+      if (event.key === 'Escape' && !inField && !this.sending)
+        this.close()
+    },
+
+    /**
+     * Returns the reply of a read, or undefined if it fails.
+     *
+     * @param {URL} url
+     * @returns {Promise<Object|undefined>}
+     */
+    async read(url) {
+      try {
+        const response = await fetch(url, {signal: this.abort.signal})
+        return response.ok ? await response.json() : undefined
+      }
+      catch (err) {
+        return undefined
+      }
+    },
+
+    /**
+     * Shows why a send failed, as a page error if the panel is gone.
+     *
+     * @param {string} message
+     * @returns {void}
+     */
+    fail(message) {
+      if (this.abort.signal.aborted)
+        store.state.errors.push('rerun ' + this.run.run_id + ': ' + message)
+      else
+        this.error = message
+    },
+
+    async send() {
+      // a second click can land before the button is disabled
+      if (this.sending)
+        return
+      const options = {method: 'POST'}
+      const body = {}
+      // sent with nothing ticked too, so that the server checks the rerun
+      if (this.downstream && this.instances.length > 0)
+        Object.assign(body, {
+          downstream: this.choice,
+          include: getInclude(this.instances, this.ticked),
+          rerun_root: this.rerunRoot,
+        })
+      // with no dependents asked for this is a plain rerun, which has no body
+      if (!isEmpty(body)) {
+        options.headers = {'Content-Type': 'application/json'}
+        options.body = JSON.stringify(body)
+      }
+
+      this.sending = true
+      this.error = null
+      try {
+        const response = await fetch(api.getRerunUrl(this.run.run_id), options)
+        const reply = response.ok ? await response.json() : await response.text()
+        if (!response.ok) {
+          // a proxy in front of the server may reply with no body
+          this.fail(errorMessage(reply) || 'the server replied with status ' + response.status)
+          return
+        }
+        if (this.abort.signal.aborted)
+          return
+        if (reply.rerun_batch)
+          this.$emit('sent', reply.rerun_batch)
+        this.close()
+        if (!reply.rerun_batch)
+          showNewRun(this.$router, reply)
+      }
+      catch (err) {
+        this.fail(String(err))
+      }
+      finally {
+        this.sending = false
+      }
+    },
+  },
+
+  watch: {
+    // each choice starts from what the server says
+    choice() {
+      this.unticked = []
+    },
+  },
+
+  created() {
+    // what gets focus back on close
+    this.opener = document.activeElement
+    this.abort = new AbortController()
+    const { run_id } = this.run
+    this.read(api.getDownstreamUrl(run_id)).then(tree => { this.tree = Object.freeze(tree) })
+  },
+
+  mounted() {
+    window.addEventListener('keydown', this.onKeydown)
+    this.$el.focus()
+  },
+
+  beforeDestroy() {
+    // only the read is aborted, since the server may be part way through a rerun
+    this.abort.abort()
+    window.removeEventListener('keydown', this.onKeydown)
+  },
+}
+</script>
+
+<style lang="scss" scoped>
+@import '@/styles/vars.scss';
+
+// no z-index, so that a confirm modal still covers the panel
+.rerun-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 720px;
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: $global-background;
+  border-left: 1px solid $global-frame-color;
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.12);
+  animation: slide-in 0.2s ease-out;
+
+  &:focus {
+    outline: none;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+.header {
+  padding: 12px 24px;
+  border-bottom: 1px solid $global-frame-color;
+}
+
+h2 {
+  flex: 1;
+  margin: 0;
+  font-weight: normal;
+}
+
+.run {
+  flex-wrap: wrap;
+  gap: 2ch;
+  margin-top: 4px;
+}
+
+.body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px 24px;
+}
+
+.check {
+  gap: 1ch;
+  min-height: 28px;
+}
+
+.warning {
+  color: #802;
+}
+
+.status, .downstream {
+  margin-top: 12px;
+}
+
+fieldset {
+  border: none;
+  min-width: 0;
+  margin: 0 0 12px 0;
+  padding: 0 0 0 3ch;
+
+  .name {
+    width: 11ch;
+  }
+}
+
+.choice {
+  gap: 1ch;
+
+  .info {
+    margin-right: 3ch;
+
+    &:focus .tooltiptext {
+      visibility: visible;
+    }
+  }
+
+  // keeps the hidden hover from scrolling the panel sideways
+  .tooltiptext {
+    width: 18ch;
+  }
+}
+
+.tree-row {
+  gap: 1ch;
+  padding: 2px 0;
+
+  .instance {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .times {
+    margin-left: 2ch;
+  }
+
+  .state {
+    width: 12ch;
+  }
+}
+
+// on a narrow screen the state and the run link go under the job
+@media (max-width: 600px) {
+  .tree-row {
+    flex-wrap: wrap;
+    // indents each wrapped line past the box, so that it starts under the job
+    padding-left: calc(20px + 1ch);
+    // keeps the box on the first line, level with the tree's arrow
+    align-items: flex-start;
+
+    input {
+      margin-left: calc(-16px - 1ch);
+    }
+
+    // leaves room for the box only, so that the rest wraps
+    .instance {
+      flex-basis: calc(100% - 5ch);
+    }
+
+    .state {
+      order: 1;
+      width: auto;
+    }
+
+    .run-link {
+      order: 2;
+    }
+  }
+}
+
+.footer {
+  padding: 12px 24px;
+  border-top: 1px solid $global-frame-color;
+
+  // a long reply scrolls here, so that the buttons stay in view
+  .error-message {
+    max-height: 30vh;
+    overflow: auto;
+    margin: 0 0 8px 0;
+  }
+
+  .summary {
+    flex: 1;
+  }
+
+  button {
+    height: 32px;
+    margin-left: 8px;
+
+    &:disabled {
+      color: $global-light-color;
+    }
+  }
+}
+</style>

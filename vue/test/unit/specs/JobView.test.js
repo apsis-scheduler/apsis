@@ -11,7 +11,7 @@ describe('JobView.vue', () => {
     expect(document.title).toEqual('test/job - apsis')
   })
 
-  it('shows labels on their own line under the title', () => {
+  it('shows labels on their own line under the title, and the rerun setting', () => {
     const job = {
       job_id: 'test/job',
       params: [],
@@ -20,6 +20,7 @@ describe('JobView.vue', () => {
       condition: [],
       action: [],
       program: {str: 'true'},
+      rerun: 'never',
     }
     store.state.jobs = new Map([['test/job', job]])
     const vm = new (Vue.extend(JobView))({ propsData: { job_id: 'test/job' } }).$mount()
@@ -27,5 +28,8 @@ describe('JobView.vue', () => {
     expect(Array.from(labels.querySelectorAll('.job-label'), e => e.textContent.trim()))
       .toEqual(['no-ops-board', 'stage'])
     expect(vm.$el.querySelector('.title').contains(labels)).toBe(false)
+    const header = Array.from(vm.$el.querySelectorAll('th'))
+      .find(th => th.textContent.trim() === 'rerun')
+    expect(header.nextElementSibling.textContent.trim()).toEqual('never')
   })
 })

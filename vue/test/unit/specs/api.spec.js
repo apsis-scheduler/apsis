@@ -19,6 +19,11 @@ describe('Urls', () => {
     expect(api.getRerunUrl('r1234').href).toEqual('http://localhost/api/v1/runs/r1234/rerun')
   })
 
+  test('a rerun batch ID stays one path segment', () => {
+    expect([api.getRerunBatchUrl('../runs'), api.getRerunBatchCancelUrl('../runs')].map(url => url.pathname))
+      .toEqual(['/api/v1/rerun_batches/..%2Fruns', '/api/v1/rerun_batches/..%2Fruns/cancel'])
+  })
+
   test('run URL matches', () => {
     expect(api.getRunUrl('r1234').href).toEqual('http://localhost/api/v1/runs/r1234')
   })

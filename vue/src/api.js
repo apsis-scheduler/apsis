@@ -39,6 +39,24 @@ export function getRerunUrl(run_id) {
   return getUrl('runs', run_id, 'rerun')
 }
 
+export function getDownstreamUrl(run_id) {
+  return getUrl('runs', run_id, 'downstream')
+}
+
+export function getRerunBatchesUrl(before) {
+  const url = getUrl('rerun_batches')
+  url.search = '?before=' + encodeURIComponent(before)
+  return url
+}
+
+export function getRerunBatchUrl(batch_id) {
+  return getUrl('rerun_batches', encodeURIComponent(batch_id))
+}
+
+export function getRerunBatchCancelUrl(batch_id) {
+  return getUrl('rerun_batches', encodeURIComponent(batch_id), 'cancel')
+}
+
 export function getRunUpdatesUrl(run_id, init) {
   const url = getUrl('runs', run_id, 'updates')
   url.protocol = WS_PROTOCOL
@@ -53,8 +71,9 @@ export function getRunUrl(run_id) {
 
 /**
  * Returns the summary websocket URL with init for `scope`, an object with
- * optional `types`, `job_ids` and `dependents_of` arrays, and `window`, an
- * array of run window `[param, value]` pairs.
+ * optional `types`, `job_ids` and `dependents_of` arrays, a `rerun_batches`
+ * flag for only the runs in a rerun batch, and `window`, an array of run
+ * window `[param, value]` pairs.
  */
 export function getSummaryUrl(scope = {}) {
   const url = getUrl('summary')
@@ -67,6 +86,8 @@ export function getSummaryUrl(scope = {}) {
     params.push('job_id=' + encodeURIComponent(job_id))
   for (const job_id of scope.dependents_of || [])
     params.push('dependents_of=' + encodeURIComponent(job_id))
+  if (scope.rerun_batches)
+    params.push('rerun_batches')
   for (const [param, value] of scope.window || [])
     params.push(param + '=' + encodeURIComponent(value))
   url.search = '?' + params.join('&')

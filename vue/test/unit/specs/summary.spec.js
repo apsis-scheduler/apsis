@@ -254,6 +254,7 @@ test('summary urls', () => {
   const cases = [
     [undefined, '?init'],
     [summary.JOBS_SCOPE, '?init&types=job,agent_conn'],
+    [summary.BATCHES_SCOPE, '?init&types=run&rerun_batches'],
     [summary.jobScope('x/a b'), '?init&types=job,run&job_id=x%2Fa%20b'],
     [summary.runScope(RUN), '?init&types=run&job_id=a&dependents_of=a'],
     [summary.runScope(dependent), '?init&types=run&job_id=a&job_id=b&job_id=c&dependents_of=c'],
