@@ -31,7 +31,7 @@ from .scheduler import get_horizon
 from .states import State
 
 # ways to rerun downstream instances
-CHOICES = ("not-succeeded", "always", "everything")
+CHOICES = ("not-succeeded", "everything")
 # a run in one of these keeps its instance from being rerun with downstream runs
 # schedule never awaits while a run is new, so a new run seen here is never going to run
 BUSY_STATES = UNFINISHED_STATES - {State.new}
@@ -66,7 +66,7 @@ class Node:
     rerun: str | None
     # parents in the tree, starting with the tree parent
     parents: list[Instance] = field(default_factory=list)
-    # upstreams outside the tree whose runs all finished without meeting it
+    # upstreams outside the tree with no run that meets it or is unfinished
     waits_on: list[Instance] = field(default_factory=list)
 
     @property
@@ -138,9 +138,7 @@ def get_left_out(
             return "excluded"
         if node.rerun == "never":
             return "never"
-        if node.state == State.success and (
-            choice == "not-succeeded" or (choice == "always" and node.rerun != "always")
-        ):
+        if node.state == State.success and choice == "not-succeeded":
             return "succeeded"
         if node.inst not in ordered or node.inst in above:
             return "cycle"
@@ -197,17 +195,16 @@ class Batch:
     """The runs a rerun batch created."""
 
     batch_id: str | None = None
+    # how many runs it set out to create
+    planned: int = 0
     # in creation order
     run_ids: list[str] = field(default_factory=list)
     # instances left alone though they were named or about to be rerun
     changed: list[Instance] = field(default_factory=list)
 
-    def to_jso(self) -> dict:
-        return {
-            "id": self.batch_id,
-            "run_ids": self.run_ids,
-            "changed": [_instance_to_jso(i) for i in self.changed],
-        }
+    def changed_to_jso(self) -> list[dict]:
+        """Returns the instances left alone as the API has them."""
+        return [_instance_to_jso(i) for i in self.changed]
 
 
 @dataclass
@@ -216,12 +213,14 @@ class Tree:
 
     # the root, then downstream instances in walk order
     nodes: list[Node]
+    # the rerun batch of the root's deciding run, if that's unfinished
+    root_batch: str | None = None
 
     def to_jso(self) -> dict:
         root, *downstream = self.nodes
         left_out = {c: get_left_out(self.nodes, c) for c in CHOICES}
         return {
-            "root": root.to_jso(),
+            "root": root.to_jso() | {"rerun_batch": self.root_batch},
             "instances": [
                 n.to_jso()
                 | {"choices": {c: _choice_to_jso(left_out[c].get(n.inst)) for c in CHOICES}}
@@ -458,4 +457,10 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     for node, found in zip(walk, dependencies, strict=True):
         node.waits_on = sorted({i for i, _ in unmet.intersection(found)})
 
-    return Tree(walk)
+    tree = Tree(walk)
+    deciding = root._deciding_run
+    # a brief doesn't have the batch, and an expected run is never in one
+    if root.in_flight and not deciding.expected:
+        _, deciding = run_store.get(deciding.run_id)
+        tree.root_batch = deciding.meta.get("rerun_batch", {}).get("id")
+    return tree

@@ -545,7 +545,11 @@ async def run_rerun(request, run_id):
     # Let UIs know to show the new run.
     jso["show_run_id"] = new_run.run_id
     if batch is not None:
-        jso["rerun_batch"] = batch.to_jso()
+        jso["rerun_batch"] = {
+            "id": batch.batch_id,
+            "planned": batch.planned,
+            "creating": state.is_creating(batch.batch_id),
+        }
     return response_json(jso)
 
 
@@ -614,8 +618,6 @@ async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
     args = request.args.copy()
     try:
         before = _pop_arg(args, "before")
-        if before is None:
-            raise ValueError("before is required")
         limit = _pop_arg(args, "limit")
         limit = BATCH_PAGE_SIZE if limit is None else int(limit)
         if limit < 1:
@@ -629,7 +631,12 @@ async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
 @API.route("/rerun_batches/<batch_id>", methods={"GET"})
 async def rerun_batch(request: sanic.Request, batch_id: str) -> sanic.HTTPResponse:
     try:
-        batch = request.app.apsis.get_batch(batch_id)
+        since = _pop_arg(request.args.copy(), "since")
+        since = None if since is None else ora.Time(since)
+    except (ValueError, OverflowError) as exc:
+        return error(f"invalid since: {exc}", 400)
+    try:
+        batch = request.app.apsis.get_batch(batch_id, since)
     except LookupError:
         return error(f"unknown rerun batch {batch_id}", 404)
     return response_json(batch)

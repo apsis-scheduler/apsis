@@ -229,13 +229,15 @@ class PinnedDependency(Dependency):
 
 
 def pin(conds: Sequence[Condition], run_ids: Mapping[Instance, str]) -> list[Condition]:
-    """Returns `conds` with each dependency on an instance in `run_ids` pinned to its run."""
-    return [
+    """Returns `conds` with each dependency on an instance in `run_ids` pinned and moved first."""
+    pinned = [
         PinnedDependency(c.job_id, c.args, run_id=run_ids[inst], states=c.states)
         if type(c) is Dependency and (inst := Instance(c.job_id, c.args)) in run_ids
         else c
         for c in conds
     ]
+    # a stable sort, so the others keep their order
+    return sorted(pinned, key=lambda c: not isinstance(c, PinnedDependency))
 
 
 def get_pins(conds: Sequence[Condition] | None) -> dict[Instance, str]:

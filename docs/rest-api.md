@@ -65,30 +65,28 @@ response = {
   "when": "TIME",
   "runs": {"NEW-RUN-ID": RUN},
   "show_run_id": "NEW-RUN-ID",
-  "rerun_batch": {
-    "id": "bN",
-    "run_ids": ["NEW-RUN-ID", ...],
-    "changed": [{"job_id": "JOB-ID", "args": {...}}, ...]
-  }
+  "rerun_batch": {"id": "bN", "planned": COUNT, "creating": true}
 }
 ```
 
-- `downstream` is `not-succeeded`, `always`, or `everything`.  The downstream
-  tree below says which instances each one includes.  Without `downstream`, only
-  the run itself is rerun.
+- Rerun batches need a database that `scripts/migrate-db.py` has migrated.
+  Without that, a request with `downstream` is a 400, and so are listing,
+  reading, and cancelling batches.
+- `downstream` is `not-succeeded` or `everything`.  The downstream tree below
+  says which instances each one includes.  Without `downstream`, only the run
+  itself is rerun.
 - `include` is optional and lists the only downstream instances that may be
   rerun.  Each is still rerun only if the choice includes it when the request
   arrives.  Without `include`, everything the choice includes is rerun.
 - `rerun_root` is optional and true by default.  If false, RUN-ID itself isn't
   rerun, only the downstream instances.
-- `run_ids` are the batch's runs in the order they were created.  The first one
-  is in `runs` and `show_run_id`, and its number is the number in `id`.
-- `changed` lists instances that were left alone, which are those in `include`
-  that weren't rerun and those that, when their turn came, had an unfinished run,
-  a newest run other than the one in the tree, or a stored run that can't be
-  read.  A run the scheduler has only scheduled doesn't count here.  An instance
-  below one left alone at its turn is listed too if it then needs a parent that
-  isn't being rerun, as `needs-parent` below.
+- The request answers as soon as the batch has its ID, which is when its first
+  run exists, and the other runs are created after it.  Read the batch below to
+  follow them.
+- The first run is in `runs` and `show_run_id`, and its number is the number in
+  `id`.
+- `planned` is the number of runs the batch set out to create, and `creating` is
+  false if it had already created them.
 - With `downstream`, it is a 400 if RUN-ID or any other run of its instance is
   unfinished, however old the run or whenever it is scheduled, whether
   `rerun_root` is true or false.  A run the scheduler has only scheduled doesn't
@@ -99,21 +97,27 @@ response = {
   creates its first run, and a refused request creates no runs.  Without
   `downstream` this isn't checked.
 - It is also a 400, with `JOB(ARGS) is already being rerun`, while another
-  request with `downstream` for the instance of RUN-ID is still building or
-  creating its batch.  The request doesn't wait for that one.
+  request with `downstream` for the instance of RUN-ID is still building its
+  batch, or while a batch being created set out to rerun that instance.  The
+  error ends with `in rerun batch bN` once that batch has an ID.  The request
+  doesn't wait for that one.
+- A batch leaves alone the dependents that another batch being created set out
+  to rerun, with what needs them, and lists them in `changed`.
 - It is a 400 too if it would create no runs.
+- A refusal is always in the reply to this request, since it is decided before
+  the first run exists.
 - Once Apsis starts creating the runs, it goes on if the client disconnects.
 
-Each run of a batch has `{"id": "bN"}` in its `rerun_batch` metadata.  The
-first run's also has `user`, `time`, the `run_id` asked about with its `job_id`
-and `args`, the `choice`, `run_ids`, which automatic retries of the batch's runs
-join, and, if a run of the batch waits on another, `pinned`, which maps each run
-that waits to the run IDs it waits on.  A run summary of a run in a batch has
-`rerun_batch`, which is that metadata without `run_ids` and `pinned`.
+Each run of a batch, including automatic retries of its runs, has `{"id": "bN"}`
+in its `rerun_batch` metadata, with `pinned`, the run IDs it is pinned to wait
+on, if there are any.  The first run's also has `user`, `time`, the `run_id`
+asked about with its `job_id` and `args`, the `choice`, `planned`, and once
+creation has run to its end, `changed`.  A run summary of a run in a batch has
+that metadata, except `changed`, in `rerun_batch`.
 
 ### List rerun batches
 
-To list rerun batches older than one, however old they are:
+To list rerun batches, however old they are:
 ```
 GET /api/v1/rerun_batches?before=BATCH-ID&limit=N
 response = {
@@ -126,6 +130,8 @@ response = {
       "job_id": "JOB-ID",
       "args": {"PARAM": "VALUE", ...},
       "choice": "not-succeeded",
+      "planned": COUNT,
+      "creating": false,
       "counts": {"STATE": COUNT, ...}
     },
     ...
@@ -134,20 +140,23 @@ response = {
 }
 ```
 
-- `batches` are the batches with a number below that of BATCH-ID, newest first.
-  BATCH-ID need not name a batch, so `b999999999999999999` asks for the newest.
+- `batches` are newest first.  With `before`, they are the ones with a number
+  below that of BATCH-ID, which need not name a batch.
 - `run_id`, `job_id`, and `args` are of the run the batch was started from, and
   `counts` counts the batch's runs by state.
+- `planned` and `creating` are as in a read of the batch below.
 - `limit` is optional, 50 if not given and at most 200.  `more` is true if there
   are still older batches.
-- A missing or malformed BATCH-ID, or a `limit` that isn't a positive integer,
-  is a 400.
+- A malformed BATCH-ID, or a `limit` that isn't a positive integer, is a 400.
+
+`apsis batches` prints the newest of these, and takes `--before BATCH-ID`,
+`--limit N`, and `--format json|yaml`.
 
 ### Read a rerun batch
 
 To read a rerun batch:
 ```
-GET /api/v1/rerun_batches/BATCH-ID
+GET /api/v1/rerun_batches/BATCH-ID?since=TIME
 response = {
   "id": "bN",
   "user": "USER",
@@ -156,6 +165,9 @@ response = {
   "job_id": "JOB-ID",
   "args": {"PARAM": "VALUE", ...},
   "choice": "not-succeeded",
+  "planned": COUNT,
+  "creating": false,
+  "changed": [{"job_id": "JOB-ID", "args": {...}}, ...],
   "runs": [
     {
       "job_id": "JOB-ID",
@@ -165,20 +177,38 @@ response = {
       "times": {"schedule": "TIME", ...},
       "labels": ["LABEL", ...],
       "dependencies": [["JOB-ID", {"PARAM": "VALUE", ...}], ...],
-      "rerun_batch": {"id": "bN"},
+      "rerun_batch": {"id": "bN", "pinned": ["RUN-ID", ...]},
       "pinned": ["RUN-ID", ...]
     },
     ...
   ],
-  "counts": {"STATE": COUNT, ...}
+  "counts": {"STATE": COUNT, ...},
+  "as_of": "TIME"
 }
 ```
 
 - `run_id`, `job_id`, and `args` are of the run the batch was started from.
+- `planned` is the number of runs the batch set out to create, and `creating` is
+  true while Apsis is still creating them.
+- The key `changed` is present only once creation has run to its end.  It lists
+  instances that were left alone, which are those in `include` that weren't rerun
+  and those that, when their turn came, had an unfinished run, a newest run other
+  than the one in the tree, or a stored run that can't be read.  A run the
+  scheduler has only scheduled doesn't count here.  An instance below one left
+  alone at its turn is listed too if it then needs a parent that isn't being
+  rerun, as `needs-parent` below.
+- A batch whose creation didn't run to its end, because Apsis stopped or creating
+  a run failed, has `"interrupted": true` and no `changed`.  The runs it made are
+  complete and the rest aren't made.
 - `runs` are the batch's runs in the order they joined it, including automatic
-  retries.  Each is a run summary, as in the runs list, with `pinned`, the runs
-  it is pinned to wait on.
-- A BATCH-ID that doesn't name a rerun batch is a 404.
+  retries, so there can be more than `planned`.  Each is a run summary, as in the
+  runs list, with `pinned`, the runs it is pinned to wait on.
+- `since` is optional and is the `as_of` of an earlier reply, URL encoded.  With
+  it, `runs` holds only the runs that changed state since then, which may include
+  some already seen.  Everything else is as without it, and `counts` counts all
+  the batch's runs.
+- A BATCH-ID that doesn't name a rerun batch is a 404, and a `since` that isn't a
+  time is a 400.
 
 ### Cancel a rerun batch
 
@@ -194,6 +224,8 @@ response = {"run_ids": ["RUN-ID", ...]}
 - Runs that are starting, running, or stopping are left alone.  Runs that join
   the batch while the request is running, like automatic retries, are skipped
   too, after the rest.
+- A batch that is still being created is a 400, and none of its runs are
+  skipped.
 - A BATCH-ID that doesn't name a rerun batch is a 404.
 
 ### Downstream tree of a run
@@ -203,19 +235,18 @@ dependency conditions:
 ```
 GET /api/v1/runs/RUN-ID/downstream
 response = {
-  "root": INSTANCE,
+  "root": {...INSTANCE, "rerun_batch": "bN"},
   "instances": [
     {
       ...INSTANCE,
       "choices": {
         "not-succeeded": CHOICE,
-        "always": CHOICE,
         "everything": CHOICE
       }
     },
     ...
   ],
-  "counts": {"not-succeeded": 1, "always": 1, "everything": 1}
+  "counts": {"not-succeeded": 1, "everything": 1}
 }
 ```
 
@@ -238,13 +269,16 @@ Each INSTANCE is:
   instance, which is `root`.  An instance appears once, and `parents` lists
   every instance in the tree that it depends on, starting with the one it was
   found under.
+- `rerun_batch` of `root` is the rerun batch of its run `run_id` if that run is
+  unfinished and in one, else null.
 - See `rerun.downstream` in the config docs for which runs are looked at.
 - A dependent may not be listed if its job's params or conditions were changed
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
 - `waits_on` lists the instances outside the tree that the run `run_id` depends
-  on and that have runs, all finished or left in the `new` state and none in a
-  state the dependency accepts.
+  on and that have no run in a state the dependency accepts and none that is
+  scheduled, waiting, starting, running or stopping, including those with no
+  runs at all.
 - `run_id` is the run that decides the instance, which is the newest run that
   is scheduled, waiting, starting, running or stopping, else the newest run,
   passing over runs left in the `new` state and runs the scheduler has only
@@ -267,8 +301,7 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 
 - `in-flight`: the run `run_id` isn't finished
 - `never`: the job's `rerun` value is `never`
-- `succeeded`: the instance succeeded, and the choice is `not-succeeded`, or is
-  `always` and the job's `rerun` value isn't `always`
+- `succeeded`: the instance succeeded, and the choice is `not-succeeded`
 - `cycle`: the instance is in a dependency cycle, which may go through `root`,
   or under one in the tree
 - `needs-parent`: `parent` isn't being rerun

@@ -11,9 +11,11 @@ from pathlib import Path
 
 from apsis.sqlite import (
     SCHEDULE_TIME_SQL,
-    SUMMARY_BATCH_NUMBER_SQL,
+    SUMMARY_BATCH_ID_SQL,
     SUMMARY_BATCH_SQL,
     SUMMARY_BATCH_START_SQL,
+    SUMMARY_RUN_NUMBER_SQL,
+    SUMMARY_STATE_SQL,
     SqliteDB,
 )
 
@@ -221,19 +223,20 @@ def migrate_2_11_0(db: SqliteDB) -> None:
 
 def migrate_2_12_0(db: SqliteDB) -> None:
     """
-    Add the indexes backing the lists of rerun batch runs and of rerun batches.
+    Add the indexes backing the list of rerun batches and the reads of one.
     """
     conn = db.conn
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_run_summary_batch ON run_summary (timestamp)"
-        f" WHERE {SUMMARY_BATCH_SQL} IS NOT NULL"
-    )
-    log.info("created idx_run_summary_batch")
-    conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_run_summary_batch_start"
-        f" ON run_summary ({SUMMARY_BATCH_NUMBER_SQL}) WHERE {SUMMARY_BATCH_START_SQL}"
+        f" ON run_summary ({SUMMARY_RUN_NUMBER_SQL}) WHERE {SUMMARY_BATCH_START_SQL}"
     )
     log.info("created idx_run_summary_batch_start")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_run_summary_batch_member ON run_summary"
+        f" ({SUMMARY_BATCH_ID_SQL}, timestamp, {SUMMARY_STATE_SQL})"
+        f" WHERE {SUMMARY_BATCH_SQL} IS NOT NULL"
+    )
+    log.info("created idx_run_summary_batch_member")
     conn.commit()
 
 
