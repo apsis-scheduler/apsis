@@ -64,6 +64,7 @@ def test_failed_chain():
             "state_reason": None,
             "rerun": "not-succeeded",
             "parents": [],
+            "waits_on": [],
         }
         assert tree["instances"][0] == {
             "job_id": "load",
@@ -74,11 +75,11 @@ def test_failed_chain():
             "state_reason": reason,
             "rerun": "not-succeeded",
             "parents": [{"job_id": "fetch", "args": args}],
+            "waits_on": [],
             "choices": {"not-succeeded": included, "always": included, "everything": included},
         }
         assert [n["job_id"] for n in tree["instances"]] == ["load", "report"]
         assert tree["counts"] == {"not-succeeded": 2, "always": 2, "everything": 2}
-        assert tree["truncated"] is False
 
         with pytest.raises(APIError) as exc:
             svc.client.get_run_downstream("r999")

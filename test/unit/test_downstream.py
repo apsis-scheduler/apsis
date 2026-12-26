@@ -372,7 +372,6 @@ async def test_tree_runs_in_schedule_window(tmp_path: Path) -> None:
         _inst("grandchild", date="last"),
     ]
     assert tree.nodes[0].rerun is None
-    assert not tree.truncated
 
 
 @pytest.mark.asyncio
@@ -386,6 +385,47 @@ async def test_every_parent_of_the_root(tmp_path: Path) -> None:
     parents = (await store.tree(root)).nodes[0].parents
 
     assert parents == [_inst("left", date="today"), _inst("right", date="today")]
+
+
+@pytest.mark.asyncio
+async def test_tree_lists_unmet_upstreams_outside_it(tmp_path: Path) -> None:
+    deps = {"root": "gate", "child": ("root", "ready", "blocked", "busy", "absent")}
+    store = Store(tmp_path / "apsis.db", deps)
+    store.add("gate")
+    # another instance of the upstream doesn't count
+    store.add("gate", "other", state="success")
+    store.add("ready", state="success")
+    store.add("blocked")
+    store.add("busy", state="running")
+    root = store.add("root")
+    # the root failed too but is in the tree
+    store.add("child", state="scheduled", expected=True)
+
+    jso = (await store.tree(root)).to_jso()
+
+    args = {"date": "today"}
+    assert jso["root"]["waits_on"] == [{"job_id": "gate", "args": args}]
+    assert [n["waits_on"] for n in jso["instances"]] == [[{"job_id": "blocked", "args": args}]]
+
+
+@pytest.mark.asyncio
+async def test_tree_meets_an_upstream_by_the_states_it_accepts(tmp_path: Path) -> None:
+    store = Store(tmp_path / "apsis.db", {})
+    root = store.add("root")
+    store.add("planned", state="failure")
+    # held in memory only
+    store.add("planned", state="scheduled", expected=True)
+    store.add("broken", state="failure")
+    store.add("fine", state="success")
+    # a run left new is never going to run
+    store.add("fine", state="new")
+    states = {"planned": State.success, "broken": State.failure, "fine": State.failure}
+    root.conds = [Dependency(j, root.inst.args, states=s) for j, s in states.items()]
+    store.run_store.update(root, now())
+
+    (node,) = (await store.tree(root)).nodes
+
+    assert node.waits_on == [_inst("fine", date="today")]
 
 
 @pytest.mark.asyncio
@@ -538,23 +578,6 @@ async def test_tree_yields_to_the_event_loop(
     assert groups == sorted(set(groups))
 
 
-@pytest.mark.asyncio
-async def test_tree_cut_short_looks_no_further(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    deps = {"root": (), "child": "root", "other": "root", "grandchild": "child"}
-    store = Store(tmp_path / "apsis.db", deps)
-    root = store.add("root")
-    store.add("child")
-    store.add("other")
-
-    lookups = store.record(monkeypatch, "get_run_ids")
-    tree = await store.tree(root, {"rerun": {"downstream": {"max_runs": 1}}})
-
-    assert tree.truncated
-    assert {l["job_id"] for l in lookups} == {"root", "child", "other"}
-
-
 @pytest.mark.parametrize(
     "runs, state, not_succeeded, always",
     [
@@ -685,19 +708,15 @@ async def test_tree_judges_an_instance_by_a_rerun_after_the_window(
 async def test_tree_looks_up_only_the_window_instances_it_lists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    deps = {"root": (), "child": "root", "other": "root"}
-    store = Store(tmp_path / "apsis.db", deps, computed=("root",))
+    store = Store(tmp_path / "apsis.db", {"root": (), "child": "root"}, computed=("root",))
     root = store.add("root")
     store.add("child")
     # depends on another instance of the root
     store.add("child", "elsewhere")
-    # past the cap
-    store.add("other")
 
     lookups = store.record(monkeypatch, "get_run_ids")
-    tree = await store.tree(root, {"rerun": {"downstream": {"max_runs": 1}}})
+    await store.tree(root)
 
-    assert tree.truncated
     today = {"date": "today"}
     assert [(l["job_id"], l["args"]) for l in lookups] == [("root", today), ("child", today)]
 

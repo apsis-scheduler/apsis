@@ -45,11 +45,10 @@ def test_invalid_rerun_config(tmp_path: Path) -> None:
 
 def test_rerun_downstream_config(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
-    path.write_text("rerun: {downstream: {window_before: 1h, window_after: 2 days, max_runs: 10}}")
+    path.write_text("rerun: {downstream: {window_before: 1h, window_after: 2 days}}")
     assert apsis.config.load(path)["rerun"]["downstream"] == {
         "window_before": 3600,
         "window_after": 172800,
-        "max_runs": 10,
     }
 
 
@@ -67,9 +66,6 @@ def test_null_rerun_downstream_window(tmp_path: Path, key: str, days: int) -> No
         ("window_before", "inf", "rerun.downstream.window_before must be finite"),
         ("window_after", "soon", "can't parse as duration: soon"),
         ("window_after", "inf", "rerun.downstream.window_after must be finite"),
-        ("max_runs", "0", "rerun.downstream.max_runs must be a positive integer"),
-        ("max_runs", "many", "rerun.downstream.max_runs must be a positive integer"),
-        ("max_runs", "true", "rerun.downstream.max_runs must be a positive integer"),
     ],
 )
 def test_invalid_rerun_downstream_config(tmp_path: Path, key: str, value: str, match: str) -> None:

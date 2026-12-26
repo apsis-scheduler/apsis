@@ -827,7 +827,7 @@ class Apsis:
                 except Exception:
                     # it keeps its old parents and creating its run says what's wrong
                     continue
-                node.parents += sorted(get_upstream([fresh]) & insts - {node.inst, *node.parents})
+                node.parents += sorted((get_upstream([fresh]) & insts) - {node.inst, *node.parents})
             # don't stall the scheduler on a large batch
             await asyncio.sleep(0)
 
