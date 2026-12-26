@@ -300,6 +300,26 @@ export function arrayToArgs(arr) {
 }
 
 /**
+ * Splits a URL query value into words.
+ *
+ * @param {string | null | undefined} param
+ * @returns {string[] | null} the words, or null for no value
+ */
+export function splitWords(param) {
+  return param ? param.split(',') : null
+}
+
+/**
+ * Joins words into a URL query value.
+ *
+ * @param {string[] | null} words
+ * @returns {string | undefined} the value, or undefined for no words
+ */
+export function joinWords(words) {
+  return words !== null ? words.join(',') : undefined
+}
+
+/**
  * Adds `label` to a labels filter, or removes it if already present.
  *
  * @param {string[] | null} labels - the labels filter, or null for none
