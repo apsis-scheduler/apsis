@@ -12,7 +12,7 @@ from ora import Time
 from typing import NamedTuple
 
 from .cond.dependency import UNFINISHED_STATES, Dependency
-from .config import RERUN_MAX_RUNS, RERUN_WINDOW_AFTER, RERUN_WINDOW_BEFORE
+from .config import RERUN_WINDOW_AFTER, RERUN_WINDOW_BEFORE
 from .jobs import Job, Jobs
 from .lib.itr import chunks
 from .lib.parse import parse_duration
@@ -65,6 +65,8 @@ class Node:
     rerun: str | None
     # parents in the tree, starting with the tree parent
     parents: list[Instance] = field(default_factory=list)
+    # upstreams outside the tree whose runs all finished without meeting it
+    waits_on: list[Instance] = field(default_factory=list)
 
     @property
     def newest_unexpected(self) -> TreeRun | None:
@@ -98,6 +100,7 @@ class Node:
             "state_reason": deciding.meta.get("state_reason"),
             "rerun": self.rerun,
             "parents": [_instance_to_jso(p) for p in self.parents],
+            "waits_on": [_instance_to_jso(i) for i in self.waits_on],
         }
 
 
@@ -203,8 +206,6 @@ class Tree:
 
     # the root, then downstream instances in walk order
     nodes: list[Node]
-    # whether instances past the cap are missing
-    truncated: bool
 
     def to_jso(self) -> dict:
         root, *downstream = self.nodes
@@ -216,7 +217,6 @@ class Tree:
                 | {"choices": {c: _choice_to_jso(left_out[c].get(n.inst)) for c in CHOICES}}
                 for n in downstream
             ],
-            "truncated": self.truncated,
             "counts": {c: len(downstream) - len(left_out[c]) for c in CHOICES},
         }
 
@@ -237,6 +237,14 @@ def _window_time(run: TreeRun) -> Time:
     return run.times.get("schedule", run.timestamp)
 
 
+def get_dependencies(run: TreeRun) -> Iterable[tuple[Instance, frozenset[State]]]:
+    """Returns the instance and states of each dependency of `run`."""
+    if isinstance(run, RunBrief):
+        return run.dependencies
+    conds = run.conds or ()
+    return [(Instance(c.job_id, c.args), c.states) for c in conds if isinstance(c, Dependency)]
+
+
 def get_upstream(runs: Iterable[TreeRun]) -> set[Instance]:
     """Returns the instances that the bound dependencies of `runs` name."""
     upstream = set()
@@ -244,8 +252,7 @@ def get_upstream(runs: Iterable[TreeRun]) -> set[Instance]:
         if isinstance(run, RunBrief):
             upstream |= run.upstream
         else:
-            conds = run.conds or ()
-            upstream.update(Instance(c.job_id, c.args) for c in conds if isinstance(c, Dependency))
+            upstream.update(i for i, _ in get_dependencies(run))
     return upstream
 
 
@@ -289,7 +296,6 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     after = get_cfg(cfg, "rerun.downstream.window_after", RERUN_WINDOW_AFTER)
     since, until = time - parse_duration(before), time + parse_duration(after)
     horizon = get_horizon(cfg)
-    max_runs = int(get_cfg(cfg, "rerun.downstream.max_runs", RERUN_MAX_RUNS))
     loaded = {}
     partial_lookups = Counter()
 
@@ -389,7 +395,6 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
     walk = [root]
     # nodes added from a window read, which may not have all of their runs
     windowed = []
-    truncated = False
     # walk grows as it goes
     for node in walk:
         try:
@@ -410,23 +415,17 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
         # same order as comparing instances, without sorting args each time
         for inst in sorted(children, key=lambda i: (i.job_id, tuple(i.args.items()))):
             if inst not in nodes:
-                if len(walk) > max_runs:
-                    truncated = True
-                    continue
                 rerun = jobs.get_job(inst.job_id).get_rerun(cfg)
                 nodes[inst] = Node(inst, children[inst], rerun, [node.inst])
                 walk.append(nodes[inst])
                 if inst.job_id in window_jobs:
                     windowed.append(nodes[inst])
         await asyncio.sleep(0)
-        # nothing more can be added once the tree is cut short
-        if truncated:
-            break
 
     # any instance in the tree that a node depends on is a parent, the tree parent first
     order = {n.inst: i for i, n in enumerate(walk)}
     for node in walk:
-        others = get_upstream(node.runs) & order.keys() - set(node.parents)
+        others = [i for i in get_upstream(node.runs).difference(node.parents) if i in order]
         node.parents += sorted(others, key=order.__getitem__)
         await asyncio.sleep(0)
 
@@ -435,4 +434,18 @@ async def get_tree(run_store: RunStore, jobs: Jobs, cfg: dict, run: Run) -> Tree
         if grouped := await load(node.inst.job_id, node.inst.args):
             node.runs = grouped[0].get(node.inst, node.runs)
 
-    return Tree(walk, truncated)
+    # find the dependencies outside the tree that won't be met by themselves
+    dependencies = []
+    for i, node in enumerate(walk, 1):
+        dependencies.append(get_dependencies(node._deciding_run))
+        if i % PAGE_RUNS == 0:
+            await asyncio.sleep(0)
+    outside = {d for d in set().union(*dependencies) if d[0] not in order}
+    unmet = set()
+    for page in chunks(outside, PAGE_RUNS):
+        unmet |= run_store.get_unmet(page, busy=BUSY_STATES)
+        await asyncio.sleep(0)
+    for node, found in zip(walk, dependencies, strict=True):
+        node.waits_on = sorted({i for i, _ in unmet.intersection(found)})
+
+    return Tree(walk)

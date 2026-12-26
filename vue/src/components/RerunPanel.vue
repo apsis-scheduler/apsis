@@ -40,9 +40,6 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
             | {{ succeededCount }} succeeded {{ succeededCount === 1 ? 'run is of a job' : 'runs are of jobs' }}
             |  not marked rerun: always.
 
-        div.warning.truncated(v-if="tree.truncated")
-          | The tree is cut short and shows {{ tree.instances.length }} instances.
-
         RunTree(:rows="rows")
           template(slot="row" slot-scope="{ row, open }")
             div.tree-row.row-centered
@@ -504,10 +501,6 @@ fieldset {
   .tooltiptext {
     width: 18ch;
   }
-}
-
-.truncated {
-  margin-bottom: 8px;
 }
 
 .tree-row {
