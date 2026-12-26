@@ -12,7 +12,7 @@ from .lib.sys import to_signal
 
 log = logging.getLogger(__name__)
 
-RERUN_VALUES = ("always", "not-succeeded", "never")
+RERUN_VALUES = ("not-succeeded", "never")
 RERUN_JOB_DEFAULT = "not-succeeded"
 # seconds before and after the root run that the downstream tree looks at
 RERUN_WINDOW_BEFORE = 3 * 86400

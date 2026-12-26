@@ -69,8 +69,8 @@ def _held_service(tmp_path: Path, cfg: dict | None = None) -> tuple[ApsisService
     program, go = _held_program(tmp_path, 0)
     jobs = [
         _job("source", program=program),
-        _job("left", "source", rerun="always"),
-        _job("right", "source", rerun="always"),
+        _job("left", "source"),
+        _job("right", "source"),
     ]
     return _service(jobs, cfg), go
 
@@ -201,8 +201,8 @@ def test_skip_after_last_retry(tmp_path: Path) -> None:
     fail = tmp_path / "fail"
     jobs = [
         _retried(_job("source", program=_shell(f"test ! -e {fail}"))),
-        _job("strict", "source", rerun="always"),
-        _job("tolerant", conds=[_dep("source", "success", "failure")], rerun="always"),
+        _job("strict", "source"),
+        _job("tolerant", conds=[_dep("source", "success", "failure")]),
     ]
     svc = _service(jobs)
     with svc, svc.agent():
@@ -234,7 +234,7 @@ def test_marked_while_retry_pending() -> None:
     source = _job("source", program=_shell("exit 1"))
     # the retry isn't due while the test runs
     source.retry = Retry(1, 300)
-    jobs = [source, _job("child", "source", rerun="always")]
+    jobs = [source, _job("child", "source")]
     svc = _service(jobs)
     with svc, svc.agent():
         old_source, old_child = (_schedule(svc, j.job_id) for j in jobs)
@@ -262,8 +262,8 @@ def test_retries_in_batch(tmp_path: Path) -> None:
 
     jobs = [
         _retried(_job("source", program=flaky("source"))),
-        _retried(_job("child", "source", program=flaky("child"), rerun="always")),
-        _job("leaf", "child", rerun="always"),
+        _retried(_job("child", "source", program=flaky("child"))),
+        _job("leaf", "child"),
     ]
     svc = _service(jobs)
     with svc, svc.agent():
@@ -313,9 +313,9 @@ def test_creation_order() -> None:
     jobs = [
         _job("source"),
         _job("outside"),
-        _job("left", "source", rerun="always"),
-        _job("right", "left", rerun="always"),
-        _job("join", "source", "right", "right", "outside", rerun="always"),
+        _job("left", "source"),
+        _job("right", "left"),
+        _job("join", "source", "right", "right", "outside"),
     ]
     with _service(jobs) as svc:
         source = _schedule(svc, "source")
@@ -343,8 +343,8 @@ def test_reload_and_restart() -> None:
     always = {"type": "const", "value": True}
     jobs = [
         _job("source", conds=[never]),
-        _job("kept", "source", rerun="always"),
-        _job("dropped", "source", rerun="always"),
+        _job("kept", "source"),
+        _job("dropped", "source"),
     ]
     with _service(jobs) as svc:
         source = _schedule(svc, "source")
@@ -354,8 +354,8 @@ def test_reload_and_restart() -> None:
         batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
         new_source, new_dropped, new_kept = _run_ids(svc, batch)
 
-        dump_job(svc.jobs_dir, _job("kept", "source", conds=[always], rerun="always"))
-        dump_job(svc.jobs_dir, _job("dropped", rerun="always"))
+        dump_job(svc.jobs_dir, _job("kept", "source", conds=[always]))
+        dump_job(svc.jobs_dir, _job("dropped"))
         svc.client.reload_jobs()
 
         # without the dependency nothing is left to wait for
@@ -368,7 +368,7 @@ def test_reload_and_restart() -> None:
 
         # a change made while apsis is down is applied by the restart
         svc.stop_serve()
-        dump_job(svc.jobs_dir, _job("kept", "source", rerun="always"))
+        dump_job(svc.jobs_dir, _job("kept", "source"))
         svc.start_serve()
         svc.wait_for_serve()
 
@@ -466,7 +466,7 @@ def test_refused_while_in_flight() -> None:
 
 
 def test_cli(capfd: pytest.CaptureFixture[str]) -> None:
-    jobs = [_job("source"), _job("child", "source", rerun="always")]
+    jobs = [_job("source"), _job("child", "source")]
     with _service(jobs) as svc:
         source = _schedule(svc, "source")
         child = _schedule(svc, "child")
