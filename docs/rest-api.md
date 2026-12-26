@@ -60,7 +60,6 @@ response = {
     },
     ...
   ],
-  "truncated": false,
   "counts": {"not-succeeded": 1, "always": 1, "everything": 1}
 }
 ```
@@ -75,7 +74,8 @@ Each INSTANCE is:
   "state": "STATE",
   "state_reason": "REASON",
   "rerun": "not-succeeded",
-  "parents": [{"job_id": "JOB-ID", "args": {...}}, ...]
+  "parents": [{"job_id": "JOB-ID", "args": {...}}, ...],
+  "waits_on": [{"job_id": "JOB-ID", "args": {...}}, ...]
 }
 ```
 
@@ -87,6 +87,8 @@ Each INSTANCE is:
 - A dependent may not be listed if its job's params or conditions were changed
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
+- `waits_on` lists the instances outside the tree that the run `run_id` depends
+  on and that have runs, all finished and none in a state the dependency accepts.
 - `run_id` is the run that decides the instance, which is the newest run that
   is scheduled, waiting, starting, running or stopping, else the newest run,
   passing over runs left in the `new` state and runs the scheduler has only
@@ -115,5 +117,4 @@ Each CHOICE says whether a rerun with that choice includes the instance:
   or under one in the tree
 - `needs-parent`: `parent` isn't being rerun
 
-`counts` is the number of `instances` each choice includes, and `truncated` is
-true if the tree stopped at `rerun.downstream.max_runs` instances.
+`counts` is the number of `instances` each choice includes.

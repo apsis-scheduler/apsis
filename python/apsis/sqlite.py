@@ -2,6 +2,7 @@
 Persistent state stored in a sqlite file.
 """
 
+from collections.abc import Sequence, Set
 import contextlib
 import json
 import logging
@@ -693,6 +694,30 @@ class RunDB:
         return self.__query_briefs(
             "job_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?", (job_id, max_rowid, limit)
         )
+
+    def query_unmet(
+        self, dependencies: Sequence[tuple[Instance, Set[State]]], *, busy: Set[State]
+    ) -> list[tuple[Instance, Set[State]]]:
+        """Returns the instance and states pairs with runs, none in one of the states or `busy`."""
+        values = json.dumps(
+            [
+                (i.job_id, canonical_args_json(i.args), [s.name for s in states | busy])
+                for i, states in dependencies
+            ],
+            ensure_ascii=False,
+        )
+        # one statement that seeks idx_runs_job_args for each pair, stopping at a run that counts
+        runs = (
+            "SELECT 1 FROM runs WHERE job_id = json_extract(pair.value, '$[0]')"
+            " AND args = json_extract(pair.value, '$[1]')"
+        )
+        rows = self.__read(
+            "SELECT key FROM json_each(?) AS pair WHERE NOT EXISTS"
+            f" ({runs} AND state IN (SELECT value FROM json_each(pair.value, '$[2]')))"
+            f" AND EXISTS ({runs})",
+            (values,),
+        )
+        return [dependencies[k] for (k,) in rows]
 
     def query_run_ids(
         self,
