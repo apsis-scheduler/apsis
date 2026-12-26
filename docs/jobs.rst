@@ -212,8 +212,8 @@ A job without `rerun` takes the `rerun.job_default` value from the
 the job API show the value that applies.  The setting doesn't limit rerunning a
 single run, or the run you name in a rerun with downstream runs.
 
-A rerun of RUN-ID through the API with `downstream` set to `CHOICE` reruns it
-together with the runs downstream of it, as one rerun batch.  Where a run in the batch depends on an
+`apsis rerun RUN-ID \--downstream CHOICE` reruns a run together with the runs
+downstream of it, as one rerun batch.  Where a run in the batch depends on an
 instance that is also in the batch, a `pinned_dependency` condition takes the
 place of the dependency.  It waits for that one new run to reach one of the
 states of the dependency, so an older success doesn't count, and `exist` doesn't
@@ -222,7 +222,8 @@ last retry finishes in some other state, the waiting run is skipped.  A run's
 conditions are waited on in order, so a batch run that also waits on something
 earlier in its list is skipped only once it gets to the pinned wait.  A retry of
 a run in a batch stays in the batch.  Instances in a dependency cycle are left
-out of a batch and can be rerun one at a time.
+out of a batch and can be rerun one at a time.  `apsis batch BATCH-ID` shows a
+batch, and with `\--cancel` skips its runs that are still scheduled or waiting.
 
 `CHOICE` says which instances downstream of RUN-ID are rerun.
 

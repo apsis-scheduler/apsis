@@ -2,10 +2,13 @@
 Tests rerunning a run and its downstream instances as one rerun batch.
 """
 
+import os
 from ora import Time
 from pathlib import Path
 import pytest
+import subprocess
 
+from apsis.cmdline import format_time
 from apsis.jobs import Job, Retry, dump_job
 from apsis.service.client import APIError
 from procstar_instance import ApsisService
@@ -70,6 +73,18 @@ def _held_service(tmp_path: Path, cfg: dict | None = None) -> tuple[ApsisService
 
 def _wait_running(svc: ApsisService, run_id: str) -> None:
     svc.wait_run(run_id, wait_states=("new", "scheduled", "waiting", "starting"))
+
+
+def _answer(svc: ApsisService, reply: bytes, *argv: str) -> tuple[int, list[str]]:
+    """Runs `apsis` on a terminal and types `reply` at its question."""
+    terminal, stdin = os.openpty()
+    try:
+        os.write(terminal, reply)
+        code, out = svc.run_apsis_cmd(*argv, stdin=stdin)
+    finally:
+        os.close(terminal)
+        os.close(stdin)
+    return code, out.decode().splitlines()
 
 
 def test_failed_chain(tmp_path: Path) -> None:
@@ -260,7 +275,6 @@ def test_retries_in_batch(tmp_path: Path) -> None:
         assert read["counts"] == {"failure": 2, "success": 3}
         # retries carry the id in their summaries
         assert [r["rerun_batch"] for r in read["runs"][1:]] == [{"id": batch["id"]}] * 4
-        assert svc.client.cancel_rerun_batch(batch["id"]) == []
 
         # a rerun by a person doesn't join the batch
         rerun = svc.client.rerun(new_child)
@@ -423,6 +437,40 @@ def test_refused_while_in_flight() -> None:
         assert list(res["runs"]) == [res["show_run_id"]]
 
 
+def test_cli(capfd: pytest.CaptureFixture[str]) -> None:
+    jobs = [_job("source"), _job("child", "source", rerun="always")]
+    with _service(jobs) as svc:
+        source = _schedule(svc, "source")
+        child = _schedule(svc, "child")
+        svc.wait_run(child)
+        rerun = ("rerun", source, "--downstream", "always")
+
+        code, lines = _answer(svc, b"n\n", *rerun)
+        assert code == 1
+        assert lines[-1].startswith("rerun the run and 1 downstream instances?")
+        assert list(svc.client.get_job_runs("child")) == [child]
+
+        capfd.readouterr()
+        code, lines = _answer(svc, b"n\n", *rerun, "--format", "json")
+        # stdout is left for the formatted output
+        assert (code, lines) == (1, [])
+        assert "rerun the run and 1 downstream instances?" in capfd.readouterr().err
+
+        code, lines = _answer(svc, b"y\n", *rerun)
+        assert code == 0
+        (new_child,) = set(svc.client.get_job_runs("child")) - {child}
+        (new_source,) = set(svc.client.get_job_runs("source")) - {source}
+        assert lines[-1].endswith(f"rerun batch b{new_source[1:]}: {new_source} {new_child}")
+        svc.wait_run(new_child)
+
+        sources = set(svc.client.get_job_runs("source"))
+        batch = svc.run_apsis_json(*rerun, "--downstream-only", "--yes")
+        (newest,) = batch["run_ids"]
+        assert batch == {"id": f"b{newest[1:]}", "run_ids": [newest], "changed": []}
+        assert svc.get_run(newest)["job_id"] == "child"
+        assert set(svc.client.get_job_runs("source")) == sources
+
+
 def test_cancel_batch(tmp_path: Path) -> None:
     svc, go = _held_service(tmp_path, {"proxy_auth": {"enabled": True}})
     svc.user = "alice"
@@ -496,3 +544,51 @@ def test_list_batches() -> None:
         res = client.get("/api/v1/rerun_batches", params={"before": newer, "limit": 1}).json()
 
         assert ([b["id"] for b in res["batches"]], res["more"]) == ([older], False)
+
+
+def test_cli_batch(tmp_path: Path) -> None:
+    svc, go = _held_service(tmp_path)
+    with svc, svc.agent():
+        source, left, right = (_schedule(svc, j) for j in ("source", "left", "right"))
+        for run_id in (source, left, right):
+            svc.wait_run(run_id)
+        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
+        new_source, new_left, new_right = batch["run_ids"]
+        _wait_running(svc, new_source)
+        time = format_time(svc.client.get_rerun_batch(batch["id"])["time"])
+        command = ("batch", batch["id"])
+        shown = [
+            f"rerun batch {batch['id']}: always rerun of {source} at {time}",
+            "1 running, 2 waiting",
+            f"[»] {new_source} source(date={DATE}) running",
+            f"  [|] {new_left} left(date={DATE}) waiting",
+            f"  [|] {new_right} right(date={DATE}) waiting",
+        ]
+        question = f"skip 2 scheduled and waiting runs of rerun batch {batch['id']}? [y/n] (n): "
+
+        code, out = svc.run_apsis_cmd(*command)
+        assert (code, out.decode().splitlines()) == (0, shown)
+
+        code, lines = _answer(svc, b"n\n", *command, "--cancel")
+        assert (code, lines) == (1, [*shown, question])
+        assert svc.get_run(new_left)["state"] == "waiting"
+
+        # the question needs a terminal, and --yes means nothing without --cancel
+        for flags in (["--cancel"], ["--yes"]):
+            code, _ = svc.run_apsis_cmd(*command, *flags, stdin=subprocess.DEVNULL)
+            assert code == 2
+        assert svc.get_run(new_left)["state"] == "waiting"
+
+        code, lines = _answer(svc, b"y\n", *command, "--cancel")
+        assert (code, lines) == (0, [*shown, f"{question}skipped {new_right} {new_left}"])
+
+        code, out = svc.run_apsis_cmd(*command, "--cancel", "--yes")
+        assert code == 0
+        assert out.decode().splitlines()[-1] == "no runs to skip"
+
+        code, out = svc.run_apsis_cmd("batch", "b999")
+        assert code == 1
+        assert "unknown rerun batch b999" in out.decode()
+
+        go.touch()
+        assert svc.wait_run(new_source)["state"] == "success"

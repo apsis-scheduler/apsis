@@ -9,14 +9,17 @@ from typing import Any
 
 from ora import Time, now
 import pytest
+import rich.console
 
 import apsis.downstream
+from apsis.cmdline import THEME, print_downstream
 from apsis.cond import ConstantCondition
 from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.downstream import (
     CHOICES,
     LeftOut,
     Node,
+    Tree,
     get_creation_order,
     get_left_out,
     get_lookups,
@@ -235,6 +238,34 @@ def test_deciding_run_in_jso(states: list[str], expected: bool, run_id: str) -> 
     assert (jso["run_id"], jso["state"], jso["state_reason"]) == (run_id, "failure", "broke")
 
 
+def test_print_downstream() -> None:
+    nodes = [
+        _node("root", "failure", parents=("back",)),
+        _node("never", "failure", rerun="never"),
+        _node("under", "error", parents=("never", "root")),
+        _node("done", "success"),
+        _node("back", "running"),
+    ]
+    for i, node in enumerate(nodes):
+        node.runs[0].run_id = f"r{i}"
+    nodes[2].runs[0].meta["state_reason"] = "timeout"
+    con = rich.console.Console(theme=THEME, width=200, force_terminal=False)
+
+    with con.capture() as capture:
+        print_downstream(Tree(nodes).to_jso(), "not-succeeded", con)
+
+    assert capture.get().splitlines() == [
+        "[X] r0 root() failure  also depends on back()",
+        "  [X] r1 never() failure  left out, rerun: never",
+        "    [!] r2 under() error: timeout  left out, needs never(), which isn't being rerun"
+        "  also depends on root()",
+        "  [+] r3 done() success  left out, succeeded",
+        "  [»] r4 back() running  left out, in flight",
+        "0 of 4 downstream instances would be rerun with not-succeeded, 0 with always,"
+        " 1 with everything",
+    ]
+
+
 # -------------------------------------------------------------------------------
 
 
@@ -390,16 +421,19 @@ async def test_tree_runs_in_schedule_window(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_parent_of_the_root(tmp_path: Path) -> None:
+async def test_print_every_parent_of_the_root(tmp_path: Path) -> None:
     deps = {"root": ("left", "right"), "left": "root", "right": "root"}
     store = Store(tmp_path / "apsis.db", deps)
     root = store.add("root")
     store.add("left")
     store.add("right")
+    con = rich.console.Console(theme=THEME, force_terminal=False)
 
-    parents = (await store.tree(root)).nodes[0].parents
+    with con.capture() as capture:
+        print_downstream((await store.tree(root)).to_jso(), "always", con)
 
-    assert parents == [_inst("left", date="today"), _inst("right", date="today")]
+    first = capture.get().splitlines()[0]
+    assert first.endswith("  also depends on left(date=today), right(date=today)")
 
 
 @pytest.mark.asyncio

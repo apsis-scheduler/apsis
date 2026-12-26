@@ -111,6 +111,10 @@ join, and, if a run of the batch waits on another, `pinned`, which maps each run
 that waits to the run IDs it waits on.  A run summary of a run in a batch has
 `rerun_batch`, which is that metadata without `run_ids` and `pinned`.
 
+`apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
+reruns the instances it shows as included.  `--yes` skips the question, and
+`--downstream-only` leaves RUN-ID out.
+
 ### Rerun a run with changes
 
 See "Rerun with changes" in the config docs for who may do this and what the new
@@ -236,6 +240,9 @@ response = {"run_ids": ["RUN-ID", ...]}
   too, after the rest.
 - A BATCH-ID that doesn't name a rerun batch is a 404.
 
+`apsis batch BATCH-ID` prints the batch as a tree.  With `--cancel` it then asks
+to confirm and skips the runs, and `--yes` skips the question.
+
 ### Downstream tree of a run
 
 To list the job instances, a job and its args, downstream of a run through
@@ -314,3 +321,5 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 - `needs-parent`: `parent` isn't being rerun
 
 `counts` is the number of `instances` each choice includes.
+
+`apsis rerun RUN-ID --downstream CHOICE --dry-run` prints the tree.
