@@ -147,7 +147,7 @@ def format_params(params):
 
 def format_instance(run):
     return (
-        f"[job]{run['job_id']}[/]("
+        f"[job]{escape(run['job_id'])}[/]("
         + ", ".join(f"{k}=[arg]{escape(str(v))}[/]" for k, v in run["args"].items())
         + ")"
     )
@@ -273,11 +273,11 @@ def print_runs(runs, con, *, arg_style="separate"):
     con.print()
 
 
-# downstream left out reasons printed differently from their json values
+# shown for why a downstream instance is left out, other reasons show in its state
 LEFT_OUT_TEXT = {
-    "in-flight": "in flight",
-    "never": "rerun: never",
+    "never": "never rerun in bulk",
     "cycle": "in a dependency cycle",
+    "excluded": "excluded",
 }
 
 
@@ -311,27 +311,29 @@ def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None
     for node, depth in _walk_tree(
         [tree["root"]], lambda n: children[Instance(n["job_id"], n["args"])]
     ):
-        line = f"[run]{' '.join(node['run_ids'])}[/] {format_instance(node)} {node['state']}"
+        line = f"[run]{node['run_id']}[/] {format_instance(node)} {node['state']}"
         if node["state_reason"] is not None:
             line += f": {escape(node['state_reason'])}"
         left_out = node.get("choices", {}).get(choice)
         if left_out is not None and not left_out["included"]:
             if left_out["parent"] is None:
-                why = LEFT_OUT_TEXT.get(left_out["reason"], left_out["reason"])
+                why = LEFT_OUT_TEXT.get(left_out["reason"])
             else:
-                why = f"needs {format_instance(left_out['parent'])}, which isn't being rerun"
-            line += f"  [warning]left out, {why}[/]"
-        # the first parent is the one it's printed under, except for the root
-        others = node["parents"] if node is tree["root"] else node["parents"][1:]
-        if others:
-            line += f"  also depends on {', '.join(map(format_instance, others))}"
+                why = f"needs {escape(left_out['parent']['job_id'])}"
+            if why is not None:
+                line += f"  [warning]{why}[/]"
+        # an older server sends no waits_on
+        jobs = {i["job_id"] for i in node.get("waits_on", [])}
+        if jobs:
+            on = escape(jobs.pop()) if len(jobs) == 1 else f"{len(jobs)} jobs"
+            line += f"  waits on {on} outside this rerun"
         _print_tree_line(node["state"], depth, line, con)
 
     total = len(tree["instances"])
     counts = tree["counts"]
     others = "".join(f", {n} with {c}" for c, n in counts.items() if c != choice)
     con.print(
-        f"{counts[choice]} of {total} downstream instances would be rerun with {choice}{others}",
+        f"{counts[choice]} of {total} dependents would be rerun with {choice}{others}",
         soft_wrap=True,
     )
 
@@ -340,25 +342,97 @@ def print_rerun_batch(batch: dict, con: rich.console.Console) -> None:
     """
     Prints a rerun batch from the API.
     """
-    con.print(f"rerun batch {batch['id']}: [run]{' '.join(batch['run_ids'])}[/]", soft_wrap=True)
-    for inst in batch["changed"]:
-        con.print(
-            f"not rerunning {format_instance(inst)}, it can't be rerun now",
-            soft_wrap=True,
+    runs = batch["planned"]
+    noun = "run" if runs == 1 else "runs"
+    con.print(f"started rerun batch {batch['id']} with {runs} {noun}", soft_wrap=True)
+    con.print(f"run apsis batch {batch['id']} to view", soft_wrap=True)
+
+
+# the order the website lists states in
+_STATE_ORDER = (
+    "new",
+    "scheduled",
+    "waiting",
+    "starting",
+    "running",
+    "stopping",
+    "success",
+    "failure",
+    "skipped",
+    "error",
+)
+
+
+def _format_counts(counts: dict[str, int]) -> str:
+    """Formats the run counts by state of a rerun batch."""
+    return ", ".join(f"{counts[s]} {s}" for s in sorted(counts, key=_STATE_ORDER.index))
+
+
+def print_rerun_batches(
+    reply: dict, con: rich.console.Console, *, limit: int | None = None
+) -> None:
+    """
+    Prints a page of rerun batches from the API, read with `limit`.
+    """
+    batches = reply["batches"]
+    if len(batches) == 0:
+        con.print("[red]No rerun batches.[/]")
+        return
+
+    table = Table(**TABLE_KWARGS)
+    table.add_column("batch_id")
+    # a narrow terminal wraps a long job instead of cutting it off
+    table.add_column("job_id", overflow="fold")
+    table.add_column("time", style="time")
+    table.add_column("user")
+    table.add_column("counts")
+    for batch in batches:
+        table.add_row(
+            batch["id"],
+            format_instance(batch),
+            format_time(batch["time"]),
+            escape(batch["user"] or ""),
+            _format_counts(batch["counts"]),
         )
+    con.print(table)
+
+    if reply["more"]:
+        size = "" if limit is None else f" --limit {limit}"
+        command = f"apsis batches --before {batches[-1]['id']}{size}"
+        con.print(f"run {command} to view older batches", soft_wrap=True)
+
+
+# what a batch of each choice reran, in the website's words
+CHOICE_DEPENDENTS = {"not-succeeded": "failed dependents", "everything": "all dependents"}
 
 
 def print_batch_tree(batch: dict, con: rich.console.Console) -> None:
     """
     Prints a rerun batch read from the API, with each run under one it's pinned to.
     """
-    by = "" if batch["user"] is None else f" by {escape(batch['user'])}"
+    # an older batch may have a choice that's since been removed
+    dependents = CHOICE_DEPENDENTS.get(batch["choice"], "dependents")
+    by = "" if batch["user"] is None else f", by {escape(batch['user'])}"
     con.print(
-        f"rerun batch {batch['id']}: {batch['choice']} rerun of [run]{batch['run_id']}[/]{by}"
+        f"rerun batch {batch['id']}: {dependents} of [run]{batch['run_id']}[/]{by}"
         f" at {format_time(batch['time'])}",
         soft_wrap=True,
     )
-    con.print(", ".join(f"{n} {s}" for s, n in batch["counts"].items()), soft_wrap=True)
+    con.print(_format_counts(batch["counts"]), soft_wrap=True)
+    # one per instance, since retries join the batch
+    exist = len({Instance(r["job_id"], r["args"]) for r in batch["runs"]})
+    if batch.get("creating"):
+        so_far = f"{exist} of {batch['planned']}"
+        con.print(f"creating, {so_far} runs so far", soft_wrap=True)
+    if batch.get("interrupted"):
+        made = f"{exist} of {batch['planned']}"
+        con.print(f"cut off while being created, {made} runs exist", soft_wrap=True)
+    if left := batch.get("changed"):
+        # each job once, in the order they were left alone
+        jobs = ", ".join(escape(j) for j in dict.fromkeys(i["job_id"] for i in left))
+        one = len(left) == 1
+        were, they = ("dependent was", "it") if one else ("dependents were", "they")
+        con.print(f"{len(left)} {were} left alone since {they} changed, {jobs}", soft_wrap=True)
 
     listed = {r["run_id"] for r in batch["runs"]}
     roots = []
@@ -371,11 +445,9 @@ def print_batch_tree(batch: dict, con: rich.console.Console) -> None:
 
     for run, depth in _walk_tree(roots, lambda r: children[r["run_id"]]):
         line = f"[run]{run['run_id']}[/] {format_instance(run)} {run['state']}"
-        # the run it's printed under goes without saying
-        others = run["pinned"][1 if depth else 0 :]
-        if others:
-            also = "also " if depth else ""
-            line += f"  {also}waits on [run]{', '.join(others)}[/]"
+        # a run printed under another goes without saying what it waits on
+        if depth == 0 and run["pinned"]:
+            line += f"  waits on [run]{', '.join(run['pinned'])}[/]"
         _print_tree_line(run["state"], depth, line, con)
 
 

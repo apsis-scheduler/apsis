@@ -505,11 +505,15 @@ class Client:
         data |= nkey("include", include)
         return self.__post("/api/v1/runs", run_id, "rerun", data=data)
 
-    def get_rerun_batch(self, batch_id: str) -> dict:
+    def get_rerun_batch(self, batch_id: str, *, since: str | None = None) -> dict:
+        """Returns a rerun batch, with just the runs changed since an `as_of` if `since` is one."""
+        return self.__get("/api/v1/rerun_batches", batch_id, since=since)
+
+    def get_rerun_batches(self, before: str, *, limit: int | None = None) -> dict:
         """
-        Returns a rerun batch with its runs and counts by state.
+        Returns rerun batches numbered below `before`, newest first, and if there are more.
         """
-        return self.__get("/api/v1/rerun_batches", batch_id)
+        return self.__get("/api/v1/rerun_batches", before=before, limit=limit)
 
     def cancel_rerun_batch(self, batch_id: str) -> list[str]:
         """

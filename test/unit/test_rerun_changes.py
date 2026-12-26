@@ -193,7 +193,10 @@ def test_current_command_splits_back(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "changes, message",
     [
-        ({"command": "/bin/sh x", "env": "new"}, "doesn't start with"),
+        (
+            {"command": "/bin/sh x", "env": "new"},
+            "^edited command of .* doesn't start with .*, so its env can't be changed: /bin/sh$",
+        ),
         ({"command": "/opt/envs/../bin/run", "env": "new"}, "doesn't start with"),
         ({"command": "/opt/envs/x/bin/run", "env": "New"}, "doesn't match"),
         ({"command": "/opt/envs/x/bin/run", "env": None}, "doesn't match"),
