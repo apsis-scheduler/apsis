@@ -56,6 +56,20 @@ async function press(key) {
   await flush()
 }
 
+// a copy of an element without its hidden hovers
+function shown(el) {
+  const copy = el.cloneNode(true)
+  copy.querySelectorAll('.tooltiptext').forEach(hover => hover.remove())
+  return copy
+}
+
+// the text, label and hover lines of each note with a hover
+const notes = () => all('.job-names').map(el => [
+  text(shown(el)),
+  el.getAttribute('aria-label'),
+  Array.from(el.querySelectorAll('.tooltiptext > div'), text),
+])
+
 // depth, box and text of each tree row, where `!` marks a box that can't be clicked
 function rows() {
   return all('li').map(li => {
@@ -64,7 +78,7 @@ function rows() {
     return [
       parseInt(li.style.paddingLeft) / 24,
       '[' + mark + ']' + (input.disabled ? '!' : ''),
-      parts(li.querySelector('.instance > div')),
+      parts(shown(li.querySelector('.instance > div'))),
     ].join(' ')
   })
 }
@@ -208,11 +222,11 @@ describe('rerun panel', () => {
       '0 [x] options/inputs(date=2026-12-05)',
       '1 [x] options/raw x2',
       '0 [x] symbols/check(date=2026-12-05)',
-      '1 [x] report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05)',
-      '0 [ ]! symbols/sweep(date=2026-12-05) rerun: never',
-      '1 [ ]! books/transfers(date=2026-12-05) needs symbols/sweep(date=2026-12-05), which isn\'t being rerun',
-      '0 [ ]! nightly/returns(date=2026-12-05) succeeded',
-      '0 [ ]! deploy/model(date=2026-12-05) in flight',
+      '1 [x] report/funding(date=2026-12-05)',
+      '0 [ ]! symbols/sweep(date=2026-12-05) never rerun in bulk',
+      '1 [ ]! books/transfers(date=2026-12-05) needs symbols/sweep',
+      '0 [ ]! nightly/returns(date=2026-12-05)',
+      '0 [ ]! deploy/model(date=2026-12-05)',
       '0 [ ]! loop/feed(date=2026-12-05) in a dependency cycle',
     ])
     expect(all('li .state .name').map(text)).toEqual(
@@ -285,18 +299,24 @@ describe('rerun panel', () => {
   test('unticking a row unticks what depends on it through any parent, until ticked again', async () => {
     await openDownstream()
     await click(box('Rerun options/inputs(date=2026-12-05)'))
-    const needs = 'needs options/inputs(date=2026-12-05), which isn\'t being rerun'
+    const needs = 'needs options/inputs'
     expect(rows().slice(0, 4)).toEqual([
       '0 [ ] options/inputs(date=2026-12-05)',
       '1 [ ]! options/raw x2 ' + needs,
       '0 [x] symbols/check(date=2026-12-05)',
-      '1 [ ]! report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05) ' + needs,
+      '1 [ ]! report/funding(date=2026-12-05) ' + needs,
     ])
     expect(footer()).toEqual(['this run + 1 dependent', 'Rerun 2'])
 
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
+    const several = 'needs 2 jobs that aren\'t being rerun'
+    expect(rows()[3]).toBe('1 [ ]! report/funding(date=2026-12-05) ' + several)
+    const names = ['symbols/check', 'options/inputs']
+    expect(notes()).toEqual([[several, several + ', symbols/check, options/inputs', names]])
+
+    await click(box('Rerun symbols/check(date=2026-12-05)'))
     await click(box('Rerun options/inputs(date=2026-12-05)'))
-    expect(rows()[3]).toBe(
-      '1 [x] report/funding(date=2026-12-05) also depends on options/inputs(date=2026-12-05)')
+    expect(rows()[3]).toBe('1 [x] report/funding(date=2026-12-05)')
     expect(footer()).toEqual(['this run + 5 dependents', 'Rerun 6'])
   })
 
@@ -329,16 +349,53 @@ describe('rerun panel', () => {
     expect(footer()).toEqual(['this run + 3 dependents', 'Rerun 4'])
   })
 
+  test('a row or the run says what it waits on outside the rerun, ticked or not', async () => {
+    const feeds = Array.from({length: 10}, (_, i) => 'prices/feed_' + i)
+    const root = {
+      ...ROOT,
+      state: 'failure',
+      rerun: 'not-succeeded',
+      waits_on: feeds.map(job_id => id(job_id)),
+    }
+    const closes = [id('books/close', {region: 'us'}), id('books/close', {region: 'eu'})]
+    const sweep = instance('symbols/sweep', 'failure', [ROOT], out('never'))
+    await openDownstream({
+      root,
+      instances: [
+        {...instance('options/inputs', 'error', [ROOT]), waits_on: closes},
+        {...sweep, waits_on: [id('books/close')]},
+      ],
+    })
+
+    const waits = 'waits on books/close outside this rerun'
+    expect(rows()).toEqual([
+      '0 [x] options/inputs(date=2026-12-05) ' + waits,
+      '0 [ ]! symbols/sweep(date=2026-12-05) never rerun in bulk ' + waits,
+    ])
+    const several = 'waits on 10 jobs outside this rerun'
+    expect(text(shown(find('.root-notes')))).toBe(several)
+    const lines = [...feeds.slice(0, 8), 'and 2 more']
+    expect(notes()).toEqual([[several, several + ', ' + lines.join(', '), lines]])
+    const note = find('.job-names')
+    expect([note.getAttribute('tabindex'), note.getAttribute('role')]).toEqual(['0', 'img'])
+  })
+
   test('a group that can not be ticked shows the reason its instances share', async () => {
     const never = strategy => instance(
       'options/raw', 'error', [ROOT], out('never'), out('never'), {strategy})
     const left = (strategy, reason) => instance(
       'symbols/check', 'error', [ROOT], out(reason), out(reason), {strategy})
-    await openDownstream(
-      {instances: [never('x'), never('y'), left('x', 'never'), left('y', 'cycle')]})
+    // a group of mixed states has no state label
+    const busy = (strategy, state) => instance(
+      'deploy/model', state, [ROOT], out('in-flight'), out('in-flight'), {strategy})
+    await openDownstream({instances: [
+      never('x'), never('y'), left('x', 'never'), left('y', 'cycle'),
+      busy('x', 'running'), busy('y', 'waiting'),
+    ]})
     expect(rows()).toEqual([
-      '0 [ ]! options/raw x2 rerun: never',
+      '0 [ ]! options/raw x2 never rerun in bulk',
       '0 [ ]! symbols/check x2',
+      '0 [ ]! deploy/model x2 in flight',
     ])
   })
 

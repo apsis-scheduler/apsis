@@ -152,6 +152,26 @@ div.wrap-job {
   }
 }
 
+// a line counting jobs, whose hover names them and stays inside the positioned row around it
+.tooltip.job-names {
+  position: static;
+  display: block;
+  width: fit-content;
+
+  .tooltiptext {
+    display: block;
+    left: 0;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: 100%;
+    text-align: left;
+  }
+
+  &:focus .tooltiptext {
+    visibility: visible;
+  }
+}
+
 // a button which is only an icon
 button.icon-button {
   padding: 2px;

@@ -1,8 +1,9 @@
 import {
-  difference, flatMap, groupBy, intersection, keyBy, sortBy, sumBy, toPairs, union, uniq,
+  difference, flatMap, groupBy, intersection, isEmpty, isEqual, sortBy, sumBy, toPairs, union,
+  uniq, uniqWith,
 } from 'lodash'
 
-import { joinArgs } from '@/runs'
+import { isComplete, joinArgs } from '@/runs'
 
 // each instance below is `{job_id, args, state, parents, choices}` from the
 // downstream tree of a run, and `parents` are `{job_id, args}`
@@ -10,10 +11,12 @@ import { joinArgs } from '@/runs'
 // shown for why the server leaves an instance out
 const REASONS = {
   'in-flight': 'in flight',
-  'never': 'rerun: never',
-  'succeeded': 'succeeded',
+  'never': 'never rerun in bulk',
   'cycle': 'in a dependency cycle',
 }
+
+// most job names a hover lists
+const MAX_HOVER_JOBS = 8
 
 /**
  * Returns a key identifying a job instance.
@@ -194,41 +197,84 @@ export function getTickedBelow(rows, ticked) {
 }
 
 /**
+ * Returns a line naming the job of `instances`, or counting their jobs if there are several.
+ *
+ * @param {{job_id: string}[]} instances
+ * @param {string} verb
+ * @param {string} tail - ends the line for one job
+ * @param {string} severalTail - ends the line for several
+ * @returns {{text: string, jobs: string[]}} where `jobs` are the lines of the hover behind a count
+ */
+function jobsNote(instances, verb, tail, severalTail = tail) {
+  const jobs = uniq(instances.map(instance => instance.job_id))
+  if (jobs.length === 1)
+    return {text: verb + ' ' + jobs[0] + tail, jobs: []}
+  const more = jobs.length - MAX_HOVER_JOBS
+  return {
+    text: verb + ' ' + jobs.length + ' jobs' + severalTail,
+    jobs: more > 0 ? [...jobs.slice(0, MAX_HOVER_JOBS), 'and ' + more + ' more'] : jobs,
+  }
+}
+
+/**
  * Returns the line under each instance that can't be ticked, by instance key.
  *
  * @param {Object[]} instances
  * @param {string} choice
- * @param {Map<string, string>} blocked
- * @returns {Object<string, string>}
+ * @param {string[]} unticked
+ * @param {Map<string, string>} blocked - from `getBlocked`
+ * @returns {Object<string, {text: string, jobs: string[]}>}
  */
-export function getReasons(instances, choice, blocked) {
-  const byKey = keyBy(instances, instanceKey)
-  const needs = instance => 'needs ' + instanceName(instance) + ', which isn\'t being rerun'
+export function getReasons(instances, choice, unticked, blocked) {
+  const needs = parents => jobsNote(parents, 'needs', '', ' that aren\'t being rerun')
+  const notRerun = parent => {
+    const key = instanceKey(parent)
+    return blocked.has(key) || unticked.includes(key)
+  }
   const reasons = {}
   for (const instance of instances) {
     const key = instanceKey(instance)
     const { included, reason, parent } = instance.choices[choice]
-    if (!included)
-      reasons[key] = reason === 'needs-parent' ? needs(parent) : REASONS[reason]
-    else if (blocked.has(key))
-      reasons[key] = needs(byKey[blocked.get(key)])
+    if (included) {
+      if (blocked.has(key))
+        reasons[key] = needs(instance.parents.filter(notRerun))
+    }
+    else if (reason === 'needs-parent')
+      reasons[key] = needs([parent])
+    else if (reason in REASONS)
+      reasons[key] = {text: REASONS[reason], jobs: []}
   }
   return reasons
 }
 
 /**
+ * Returns the line for what an instance waits on outside the tree, if anything.
+ *
+ * @param {{waits_on: (Array<{job_id: string}>|undefined)}} instance - an older server sends no
+ *   `waits_on`
+ * @returns {{text: string, jobs: string[]}|undefined}
+ */
+export function getWaitNote({waits_on}) {
+  return isEmpty(waits_on) ? undefined : jobsNote(waits_on, 'waits on', ' outside this rerun')
+}
+
+/**
  * Returns the line under each row whose instances all have the same one, by row key.
  *
- * @param {{key: string, members: Object[]}[]} rows - from `getTreeRows`
- * @param {Object<string, string>} reasons - from `getReasons`
- * @returns {Object<string, string>}
+ * @param {{key: string, state: ?string, members: Object[]}[]} rows - from `getTreeRows`
+ * @param {Object<string, {text: string, jobs: string[]}>} notes - by instance key
+ * @returns {Object<string, {text: string, jobs: string[]}>}
  */
-export function getRowReasons(rows, reasons) {
+export function getRowReasons(rows, notes) {
   const shared = {}
-  for (const {key, members} of rows) {
-    const [reason, ...others] = uniq(members.map(member => reasons[instanceKey(member)]))
-    if (reason && others.length === 0)
-      shared[key] = reason
+  for (const {key, state, members} of rows) {
+    const [note, ...others] = uniqWith(members.map(member => notes[instanceKey(member)]), isEqual)
+    if (!note || others.length > 0)
+      continue
+    // an unfinished state label already says the run is in flight
+    if (note.text === REASONS['in-flight'] && state && !isComplete(state))
+      continue
+    shared[key] = note
   }
   return shared
 }

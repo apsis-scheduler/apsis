@@ -1,4 +1,18 @@
 <template lang="pug">
+//- the grey lines of a row or of the run, naming the jobs behind a count on hover
+mixin notes(list)
+  div.reason(v-for=("note in " + list) :key="note.text")
+    span.tooltip.job-names(
+      v-if="note.jobs.length > 0"
+      tabindex="0"
+      role="img"
+      :aria-label="note.text + ', ' + note.jobs.join(', ')"
+    )
+      div.muted {{ note.text }}
+      span.tooltiptext
+        div(v-for="job_id in note.jobs" :key="job_id") {{ job_id }}
+    div.muted(v-else) {{ note.text }}
+
 div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
   div.header
     div.row-centered
@@ -13,6 +27,8 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
     label.check.row-centered
       input.root(type="checkbox" v-model="rerunRoot" :disabled="rootLocked")
       | Rerun this run
+    div.root-notes
+      +notes("rootNotes")
     div.warning(v-if="tree && tree.root.rerun === 'never'")
       | This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.
     fieldset.this-run(v-if="offered.env || offered.command" :disabled="!rerunRoot")
@@ -69,13 +85,11 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
               div.instance.wrap-job
                 div(v-if="row.members.length === 1")
                   JobWithArgs(:job-id="row.job_id" :args="row.members[0].args")
-                  div.muted.also(v-if="row.members[0].parents.length > 1")
-                    | also depends on {{ otherParents(row.members[0]) }}
-                  div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
+                  +notes("rowNotes[row.key]")
                 div(v-else)
                   Job(:job-id="row.job_id")
                   span.times x{{ row.members.length }}
-                  div.muted.reason(v-if="reasons[row.key]") {{ reasons[row.key] }}
+                  +notes("rowNotes[row.key]")
               Run(v-if="row.members.length === 1" :run-id="row.members[0].run_id")
               div.state
                 State(v-if="row.state" :state="row.state" name)
@@ -100,7 +114,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
 </template>
 
 <script>
-import { isEmpty, mapValues, pickBy, trimEnd } from 'lodash'
+import { compact, fromPairs, isEmpty, keyBy, mapValues, pickBy, trimEnd } from 'lodash'
 
 import * as api from '@/api'
 import BatchMessage from '@/components/BatchMessage'
@@ -112,7 +126,7 @@ import RunTree from '@/components/RunTree'
 import State from '@/components/State'
 import {
   clickCheckbox, getBlocked, getCheckbox, getDependentKeys, getInclude, getReasons, getRowReasons,
-  getTicked, getTickedBelow, getTreeRows, instanceKey, instanceName,
+  getTicked, getTickedBelow, getTreeRows, getWaitNote, instanceKey, instanceName,
 } from '@/downstream'
 import { showNewRun } from '@/page'
 import store from '@/store'
@@ -256,8 +270,15 @@ export default {
       return checkboxes
     },
 
-    reasons() {
-      return getRowReasons(this.rows, getReasons(this.instances, this.choice, this.blocked))
+    rowNotes() {
+      const reasons = getReasons(this.instances, this.choice, this.unticked, this.blocked)
+      const waits = mapValues(keyBy(this.instances, instanceKey), getWaitNote)
+      const byKind = [reasons, waits].map(notes => getRowReasons(this.rows, notes))
+      return fromPairs(this.rows.map(({key}) => [key, compact(byKind.map(notes => notes[key]))]))
+    },
+
+    rootNotes() {
+      return compact([this.tree && getWaitNote(this.tree.root)])
     },
 
     // ticked instances which succeeded and whose job isn't marked to rerun then
@@ -313,16 +334,6 @@ export default {
       return members.length === 1
         ? 'Rerun ' + instanceName(members[0])
         : 'Rerun ' + members.length + ' instances of ' + job_id
-    },
-
-    /**
-     * Returns the names of the parents an instance isn't drawn under.
-     *
-     * @param {{parents: Object[]}} instance
-     * @returns {string}
-     */
-    otherParents({parents}) {
-      return parents.slice(1).map(instanceName).join(', ')
     },
 
     /**
@@ -526,6 +537,12 @@ h2 {
   color: #802;
 }
 
+// lines up with the text of rerun this run, past its checkbox
+.root-notes {
+  position: relative;
+  padding-left: calc(20px + 1ch);
+}
+
 .status, .downstream {
   margin-top: 12px;
 }
@@ -621,6 +638,7 @@ fieldset {
 }
 
 .tree-row {
+  position: relative;
   gap: 1ch;
   padding: 2px 0;
 

@@ -30,7 +30,6 @@ div
             Run(:run-id="row.key")
             div.job.wrap-job
               JobWithArgs(:job-id="row.job_id" :args="row.run.args")
-              span.also.muted(v-if="row.others.length > 0") also waits on {{ row.others.join(', ') }}
             State.state(:state="row.run.state" name)
 
   div.error-message(v-else-if="batch === undefined") No such rerun batch.
@@ -55,7 +54,7 @@ div
 </template>
 
 <script>
-import { isEqual, without } from 'lodash'
+import { isEqual } from 'lodash'
 
 import * as api from '@/api'
 import ConfirmationModal from '@/components/ConfirmationModal'
@@ -142,13 +141,7 @@ export default {
       const runIds = new Set(this.batch.runs.map(run => run.run_id))
       return this.batch.runs.map(run => {
         const parent = run.pinned.find(run_id => runIds.has(run_id))
-        return {
-          key: run.run_id,
-          parent,
-          job_id: run.job_id,
-          run,
-          others: parent ? without(run.pinned, parent) : [],
-        }
+        return {key: run.run_id, parent, job_id: run.job_id, run}
       })
     },
   },
@@ -320,10 +313,6 @@ export default {
   .job {
     flex: 1;
     min-width: 0;
-  }
-
-  .also {
-    margin-left: 2ch;
   }
 
   .state {
