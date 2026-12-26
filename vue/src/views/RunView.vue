@@ -25,19 +25,6 @@ div
           :button="true"
         )
 
-    div.notice.row-centered(v-if="rerunBatch" role="status")
-      span
-        | Started rerun batch&nbsp;
-        router-link.run-link(
-          :to="{ name: 'rerun-batch', params: { batch_id: rerunBatch.id } }"
-        ) {{ rerunBatch.id }}
-        | &nbsp;with {{ rerunBatch.run_ids.length }} {{ rerunBatch.run_ids.length === 1 ? 'run' : 'runs' }}.
-        span(v-if="rerunBatch.changed.length === 1") &nbsp;1 instance was left alone since it changed.
-        span(v-if="rerunBatch.changed.length > 1")
-          | &nbsp;{{ rerunBatch.changed.length }} instances were left alone since they changed.
-      button.icon-button(aria-label="Dismiss" @click="rerunBatch = null")
-        CloseIcon
-
     Frame(
       title="Run History"
       :closed="isCollapsed.runs"
@@ -147,7 +134,6 @@ div
   RerunPanel(
     v-if="rerunOpen && run"
     :run="run"
-    @sent="rerunBatch = $event"
     @close="rerunOpen = false"
   )
 
@@ -159,7 +145,6 @@ import { join } from 'lodash'
 import * as api from '@/api'
 import BatchMessage from '@/components/BatchMessage'
 import Frame from '@/components/Frame'
-import CloseIcon from '@/components/icons/CloseIcon'
 import DoubleChevronIcon from '@/components/icons/DoubleChevronIcon'
 import Job from '@/components/Job'
 import JobLabel from '@/components/JobLabel'
@@ -184,7 +169,6 @@ export default {
   props: ['run_id'],
   components: {
     BatchMessage,
-    CloseIcon,
     OperationButton,
     Frame,
     Job,
@@ -217,8 +201,6 @@ export default {
       // Run metadata.
       meta: null,
       rerunOpen: false,
-      // the rerun batch last started from this page
-      rerunBatch: null,
       store,
       runUpdateSocket: null,
       outputDataUpdateSocket: null,
@@ -408,7 +390,6 @@ export default {
 
     run_id() {
       this.rerunOpen = false
-      this.rerunBatch = null
     },
 
     title: {
@@ -470,11 +451,6 @@ export default {
   margin: 0 3px;
   font-size: 85%;
   text-transform: uppercase;
-}
-
-.notice {
-  gap: 2ch;
-  margin-bottom: 1.5rem;
 }
 
 .output {

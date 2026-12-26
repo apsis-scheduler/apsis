@@ -72,6 +72,7 @@ def test_failed_chain():
             "rerun": "not-succeeded",
             "parents": [],
             "waits_on": [],
+            "rerun_batch": None,
         }
         assert tree["instances"][0] == {
             "job_id": "load",
@@ -83,10 +84,10 @@ def test_failed_chain():
             "rerun": "not-succeeded",
             "parents": [{"job_id": "fetch", "args": args}],
             "waits_on": [],
-            "choices": {"not-succeeded": included, "always": included, "everything": included},
+            "choices": {"not-succeeded": included, "everything": included},
         }
         assert [n["job_id"] for n in tree["instances"]] == ["load", "report"]
-        assert tree["counts"] == {"not-succeeded": 2, "always": 2, "everything": 2}
+        assert tree["counts"] == {"not-succeeded": 2, "everything": 2}
 
         lines = _dry_run(svc, fetch, "not-succeeded")
         report_reason = f"waiting for dependency load(date={DATE}) is success: timeout after 1.0 s"
@@ -96,10 +97,11 @@ def test_failed_chain():
             f"[X] {fetch} fetch(date={DATE}) failure{root_reason}",
             f"  [!] {load} load(date={DATE}) error: {reason}",
             f"    [!] {report} report(date={DATE}) error: {report_reason}",
-            "2 of 2 downstream instances would be rerun with not-succeeded, 2 with always,"
-            " 2 with everything",
+            "2 of 2 dependents would be rerun with not-succeeded, 2 with everything",
         ]
-        assert svc.run_apsis_json("rerun", fetch, "--downstream", "always", "--dry-run") == tree
+        assert (
+            svc.run_apsis_json("rerun", fetch, "--downstream", "not-succeeded", "--dry-run") == tree
+        )
         # a dry run creates no runs
         assert list(svc.client.get_job_runs("load")) == [load]
 

@@ -3,7 +3,7 @@ import router from '@/router'
 import { clearRunState, processMsgs } from '@/runs.js'
 import store from '@/store.js'
 import {
-  BATCHES_SCOPE, JOBS_SCOPE, jobScope, reloadSummaryScope, runScope, setSummaryScope,
+  JOBS_SCOPE, jobScope, reloadSummaryScope, runScope, setSummaryScope,
 } from '@/summary.js'
 
 jest.mock('@/summary.js', () => Object.assign(
@@ -58,8 +58,9 @@ describe('view summary scopes', () => {
     await go('/runs')
     await go('/batches')
     await go('/batches/b1')
+    const small = [{types: ['agent_conn']}]
     expect(setSummaryScope.mock.calls).toEqual(
-      [[JOBS_SCOPE], [JOBS_SCOPE], [windowScope(50)], [BATCHES_SCOPE], [{types: ['agent_conn']}]])
+      [[JOBS_SCOPE], [JOBS_SCOPE], [windowScope(50)], small, small])
   })
 
   test('the runs page follows its query and reloads a stale window, also when shown', async () => {
