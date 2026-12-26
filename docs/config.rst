@@ -33,7 +33,6 @@ config file.
       downstream:
         window_before: 3 days   # duration
         window_after: 7 days    # duration
-        max_runs: 500
       changes:
         users: []               # who may rerun with changes
         # env:
@@ -150,9 +149,6 @@ The window is the
 schedule times from ``rerun.downstream.window_before`` before to
 ``rerun.downstream.window_after`` after that of the run asked about.  Both are
 durations, which default to three days and seven days.
-
-``rerun.downstream.max_runs`` is the most instances the tree lists below the run,
-and defaults to 500.  A larger tree is cut short and says so.
 
 
 Rerun with changes

@@ -334,8 +334,6 @@ def print_downstream(tree: dict, choice: str, con: rich.console.Console) -> None
         f"{counts[choice]} of {total} downstream instances would be rerun with {choice}{others}",
         soft_wrap=True,
     )
-    if tree["truncated"]:
-        con.print(f"the tree is cut short at {total} downstream instances", soft_wrap=True)
 
 
 def print_rerun_batch(batch: dict, con: rich.console.Console) -> None:
