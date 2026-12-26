@@ -2,9 +2,13 @@
 Tests rerunning a run and its downstream instances as one rerun batch.
 """
 
+from contextlib import closing
 from ora import Time
 from pathlib import Path
 import pytest
+import sqlite3
+import time
+from typing import Any
 
 from apsis.jobs import Job, Retry, dump_job
 from apsis.service.client import APIError
@@ -68,6 +72,27 @@ def _held_service(tmp_path: Path, cfg: dict | None = None) -> tuple[ApsisService
     return _service(jobs, cfg), go
 
 
+def _read_created(svc: ApsisService, batch_id: str) -> dict:
+    """Returns the batch read once all its runs are created."""
+    deadline = time.monotonic() + 60
+    while (read := svc.client.get_rerun_batch(batch_id))["creating"]:
+        assert time.monotonic() < deadline, f"{batch_id} is still being created"
+        time.sleep(0.05)
+    return read
+
+
+def _run_ids(svc: ApsisService, batch: dict) -> list[str]:
+    """Returns the run IDs of a rerun reply's `batch`, in the order they were created."""
+    return [r["run_id"] for r in _read_created(svc, batch["id"])["runs"]]
+
+
+def _rerun_batch(svc: ApsisService, run_id: str, choice: str, **kw_args: Any) -> dict:
+    """Reruns `run_id` as a batch and returns the batch read once all its runs are created."""
+    return _read_created(
+        svc, svc.client.rerun_batch(run_id, choice, **kw_args)["rerun_batch"]["id"]
+    )
+
+
 def _wait_running(svc: ApsisService, run_id: str) -> None:
     svc.wait_run(run_id, wait_states=("new", "scheduled", "waiting", "starting"))
 
@@ -91,12 +116,13 @@ def test_failed_chain(tmp_path: Path) -> None:
         include = [{"job_id": j, "args": ARGS} for j in ("load", "report")]
         res = svc.client.rerun_batch(fetch, "not-succeeded", include=include)
 
-        run_ids = res["rerun_batch"]["run_ids"]
-        new_fetch, new_load, new_report = run_ids
+        new_fetch = res["show_run_id"]
         batch_id = f"b{new_fetch[1:]}"
-        assert res["rerun_batch"] == {"id": batch_id, "run_ids": run_ids, "changed": []}
-        assert res["show_run_id"] == new_fetch
+        creating = res["rerun_batch"]["creating"]
+        assert res["rerun_batch"] == {"id": batch_id, "planned": 3, "creating": creating}
         assert list(res["runs"]) == [new_fetch]
+        run_ids = _run_ids(svc, res["rerun_batch"])
+        _, new_load, new_report = run_ids
         assert svc.get_run(new_load)["state"] == "waiting"
         go.touch()
 
@@ -107,9 +133,8 @@ def test_failed_chain(tmp_path: Path) -> None:
         assert list(svc.client.get_job_runs("extra")) == [extra]
 
         assert _conds(runs[new_load]) == [_pinned("fetch", new_fetch)]
-        assert runs[new_load]["meta"]["rerun_batch"] == {"id": batch_id}
+        assert runs[new_load]["meta"]["rerun_batch"] == {"id": batch_id, "pinned": [new_fetch]}
         header = runs[new_fetch]["meta"]["rerun_batch"]
-        assert header["run_ids"] == run_ids
         log = _log_messages(svc, new_load)
         assert f"scheduled as rerun of {load}" in log
         assert f"in rerun batch {batch_id}, waits on {new_fetch}" in log
@@ -139,9 +164,9 @@ def test_skip_chain() -> None:
         for run_id in (load, report):
             svc.client.skip(run_id)
 
-        batch = svc.client.rerun_batch(fetch, "not-succeeded")["rerun_batch"]
+        batch = _rerun_batch(svc, fetch, "not-succeeded")
 
-        new_fetch, new_load, new_report = batch["run_ids"]
+        new_fetch, new_load, new_report = (r["run_id"] for r in batch["runs"])
         for down, up, job_id, state in (
             (new_load, new_fetch, "fetch", "failure"),
             (new_report, new_load, "load", "skipped"),
@@ -171,9 +196,9 @@ def test_skip_after_last_retry(tmp_path: Path) -> None:
             assert svc.wait_run(run_id)["state"] == "success"
         fail.touch()
 
-        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
+        batch = _rerun_batch(svc, source, "everything")
 
-        new_source, new_strict, new_tolerant = batch["run_ids"]
+        new_source, new_strict, new_tolerant = [r["run_id"] for r in batch["runs"]][:3]
         strict_run = svc.wait_run(new_strict)
         tolerant_run = svc.wait_run(new_tolerant)
         retry_id = svc.get_run(new_source)["meta"]["retry"]["next"]
@@ -202,8 +227,8 @@ def test_marked_while_retry_pending() -> None:
         svc.client.skip(old_child)
         # a pending retry is a run in flight
         svc.client.skip(svc.get_run(old_source)["meta"]["retry"]["next"])
-        batch = svc.client.rerun_batch(old_source, "always")["rerun_batch"]
-        new_source, new_child = batch["run_ids"]
+        batch = _rerun_batch(svc, old_source, "not-succeeded")
+        new_source, new_child = [r["run_id"] for r in batch["runs"]][:2]
         # the wait has moved on to the retry once the failure shows
         svc.wait_run(new_source)
         retry_id = svc.get_run(new_source)["meta"]["retry"]["next"]
@@ -233,9 +258,9 @@ def test_retries_in_batch(tmp_path: Path) -> None:
         (tmp_path / "source").touch()
         (tmp_path / "child").touch()
 
-        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
+        batch = _rerun_batch(svc, source, "everything")
 
-        new_source, new_child, new_leaf = batch["run_ids"]
+        new_source, new_child, new_leaf = [r["run_id"] for r in batch["runs"]][:3]
         leaf_run = svc.wait_run(new_leaf)
         assert leaf_run["state"] == "success"
         source_retry, child_retry = (
@@ -245,10 +270,11 @@ def test_retries_in_batch(tmp_path: Path) -> None:
         assert run["state"] == "success"
         assert Time(leaf_run["times"]["running"]) >= Time(run["times"]["success"])
         assert _conds(run) == [_pinned("source", new_source)]
-        for run_id in (source_retry, child_retry):
-            assert svc.get_run(run_id)["meta"]["rerun_batch"] == {"id": batch["id"]}
+        assert [svc.get_run(r)["meta"]["rerun_batch"] for r in (source_retry, child_retry)] == [
+            {"id": batch["id"]},
+            {"id": batch["id"], "pinned": [new_source]},
+        ]
         header = svc.get_run(new_source)["meta"]["rerun_batch"]
-        assert header["run_ids"] == [*batch["run_ids"], source_retry, child_retry]
         read = svc.client.get_rerun_batch(batch["id"])
         assert [(r["run_id"], r["pinned"]) for r in read["runs"]] == [
             (new_source, []),
@@ -259,7 +285,7 @@ def test_retries_in_batch(tmp_path: Path) -> None:
         ]
         assert read["counts"] == {"failure": 2, "success": 3}
         # retries carry the id in their summaries
-        assert [r["rerun_batch"] for r in read["runs"][1:]] == [{"id": batch["id"]}] * 4
+        assert [r["rerun_batch"]["id"] for r in read["runs"][1:]] == [batch["id"]] * 4
         assert svc.client.cancel_rerun_batch(batch["id"]) == []
 
         # a rerun by a person doesn't join the batch
@@ -282,9 +308,9 @@ def test_creation_order() -> None:
         for job_id in ("outside", "left", "right", "join"):
             svc.wait_run(_schedule(svc, job_id))
 
-        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
+        batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
 
-        runs = [svc.wait_run(r) for r in batch["run_ids"]]
+        runs = [svc.wait_run(r) for r in _run_ids(svc, batch)]
         assert [r["job_id"] for r in runs] == ["source", "left", "right", "join"]
         assert [r["state"] for r in runs] == ["success"] * 4
         new = {r["job_id"]: r["run_id"] for r in runs}
@@ -311,15 +337,17 @@ def test_reload_and_restart() -> None:
         svc.client.start(source)
         for job_id in ("kept", "dropped"):
             svc.wait_run(_schedule(svc, job_id))
-        batch = svc.client.rerun_batch(source, "always")["rerun_batch"]
-        new_source, new_dropped, new_kept = batch["run_ids"]
+        batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
+        new_source, new_dropped, new_kept = _run_ids(svc, batch)
 
         dump_job(svc.jobs_dir, _job("kept", "source", conds=[always], rerun="always"))
         dump_job(svc.jobs_dir, _job("dropped", rerun="always"))
         svc.client.reload_jobs()
 
         # without the dependency nothing is left to wait for
-        assert svc.wait_run(new_dropped)["state"] == "success"
+        dropped = svc.wait_run(new_dropped)
+        assert dropped["state"] == "success"
+        assert dropped["meta"]["rerun_batch"] == {"id": batch["id"]}
         run = svc.get_run(new_kept)
         assert run["state"] == "waiting"
         assert _conds(run) == [_pinned("source", new_source), ("const", None, None)]
@@ -346,17 +374,17 @@ def test_requests_and_root_left_out() -> None:
         url = f"/api/v1/runs/{source}/rerun"
 
         with svc.http_client() as client:
-            for content in (b'["downstream"]', b'"always"', b"{"):
+            for content in (b'["downstream"]', b'"everything"', b"{"):
                 res = client.post(url, content=content)
                 assert res.status_code == 400
                 assert res.json() == {"error": "request body must be a JSON object"}
 
             for body, message in (
-                ({"downstream": "all"}, "unknown downstream choice: all"),
-                ({"downstream": "always", "include": [{"job_id": "child"}]}, "include must be"),
-                ({"downstream": "always", "include": None}, "include must be"),
-                ({"downstream": "always", "rerun_root": "no"}, "rerun_root must be a boolean"),
-                ({"downstream": "always", "exclude": []}, "unexpected keys: exclude"),
+                ({"downstream": "always"}, "unknown downstream choice: always"),
+                ({"downstream": "everything", "include": [{"job_id": "child"}]}, "include must be"),
+                ({"downstream": "everything", "include": None}, "include must be"),
+                ({"downstream": "everything", "rerun_root": "no"}, "rerun_root must be a boolean"),
+                ({"downstream": "everything", "exclude": []}, "unexpected keys: exclude"),
                 ({"downstream": "not-succeeded", "rerun_root": False}, "nothing to rerun"),
             ):
                 res = client.post(url, json=body)
@@ -378,14 +406,14 @@ def test_requests_and_root_left_out() -> None:
         with pytest.raises(APIError, match="nothing to rerun"):
             svc.client.rerun_batch(source, "not-succeeded", include=[], rerun_root=False)
         batch = svc.client.rerun_batch(source, "not-succeeded", include=[])["rerun_batch"]
-        (new_source,) = batch["run_ids"]
+        (new_source,) = _run_ids(svc, batch)
         assert svc.wait_run(new_source)["job_id"] == "source"
         assert list(svc.client.get_job_runs("child")) == [child]
 
         roots = set(svc.client.get_job_runs("source"))
         batch = svc.client.rerun_batch(source, "not-succeeded", rerun_root=False)["rerun_batch"]
 
-        (new_child,) = batch["run_ids"]
+        (new_child,) = _run_ids(svc, batch)
         run = svc.wait_run(new_child)
         assert run["state"] == "success"
         assert _conds(run) == [_plain("source")]
@@ -414,7 +442,7 @@ def test_refused_while_in_flight() -> None:
         assert_refused(f"has a run in flight, {source}")
 
         svc.client.skip(source)
-        batch = svc.client.rerun_batch(source, "everything")["rerun_batch"]
+        batch = _rerun_batch(svc, source, "everything")
         assert_refused(f"is already being rerun in rerun batch {batch['id']}")
 
         # a plain rerun isn't checked
@@ -435,23 +463,30 @@ def test_cancel_batch(tmp_path: Path) -> None:
             return run_id
 
         source, _, _ = (schedule(j) for j in ("source", "left", "right"))
-        res = client.post(f"/api/v1/runs/{source}/rerun", json={"downstream": "always"}).json()
-        batch_id, run_ids = res["rerun_batch"]["id"], res["rerun_batch"]["run_ids"]
+        res = client.post(f"/api/v1/runs/{source}/rerun", json={"downstream": "everything"}).json()
+        batch_id = res["rerun_batch"]["id"]
+        url = f"/api/v1/rerun_batches/{batch_id}"
+        # the service's client sends no user, which proxy auth refuses
+        while (read := client.get(url).json())["creating"]:
+            time.sleep(0.05)
+        run_ids = [r["run_id"] for r in read["runs"]]
         new_source, left, right = run_ids
         _wait_running(svc, new_source)
-        url = f"/api/v1/rerun_batches/{batch_id}"
 
         read = client.get(url).json()
 
         header = svc.get_run(new_source)["meta"]["rerun_batch"]
-        assert {k: v for k, v in read.items() if k != "runs"} == {
+        assert {k: v for k, v in read.items() if k not in ("runs", "as_of")} == {
             "id": batch_id,
             "user": "alice",
             "time": header["time"],
             "run_id": source,
             "job_id": "source",
             "args": ARGS,
-            "choice": "always",
+            "choice": "everything",
+            "planned": 3,
+            "changed": [],
+            "creating": False,
             "counts": {"running": 1, "waiting": 2},
         }
         assert [(r["run_id"], r["job_id"], r["args"], r["state"]) for r in read["runs"]] == [
@@ -461,11 +496,17 @@ def test_cancel_batch(tmp_path: Path) -> None:
         ]
         assert [r["pinned"] for r in read["runs"]] == [[], [new_source], [new_source]]
         svc.restart()
-        assert client.get(url).json() == read
+        restarted = client.get(url).json()
+        assert restarted | {"as_of": read["as_of"]} == read
+        # only the runs that change after the last read come back
+        since = {"since": restarted["as_of"]}
+        assert client.get(url, params=since).json()["runs"] == []
 
         res = client.post(f"{url}/cancel")
 
         assert res.json() == {"run_ids": [right, left]}
+        later = client.get(url, params=since).json()
+        assert [r["run_id"] for r in later["runs"]] == [left, right]
         assert [svc.get_run(r)["state"] for r in run_ids] == ["running", "skipped", "skipped"]
         for run_id in (left, right):
             assert f"cancelled rerun batch {batch_id} by alice" in run_log(client, run_id)
@@ -489,10 +530,42 @@ def test_list_batches() -> None:
     with svc, svc.http_client() as client:
         source = _schedule(svc, "source")
         svc.wait_run(source)
-        older, newer = (
-            svc.client.rerun_batch(source, "always")["rerun_batch"]["id"] for _ in range(2)
-        )
+        older, newer = (_rerun_batch(svc, source, "everything")["id"] for _ in range(2))
 
         res = client.get("/api/v1/rerun_batches", params={"before": newer, "limit": 1}).json()
 
         assert ([b["id"] for b in res["batches"]], res["more"]) == ([older], False)
+        res = client.get("/api/v1/rerun_batches", params={"limit": 1}).json()
+        assert ([b["id"] for b in res["batches"]], res["more"]) == ([newer], True)
+
+
+def test_without_the_batch_indexes() -> None:
+    svc = _service([_job("source"), _job("child", "source")])
+    with svc, svc.http_client() as client:
+        source = _schedule(svc, "source")
+        svc.wait_run(_schedule(svc, "child"))
+        batch_id = _rerun_batch(svc, source, "everything")["id"]
+        svc.stop_serve()
+        with closing(sqlite3.connect(svc.db_path)) as db:
+            db.execute("DROP INDEX idx_run_summary_batch_start")
+            db.execute("DROP INDEX idx_run_summary_batch_member")
+        svc.start_serve()
+        svc.wait_for_serve()
+        url = f"/api/v1/runs/{source}/rerun"
+
+        refused = (
+            client.post(url, json={"downstream": "everything"}),
+            client.get(f"/api/v1/rerun_batches/{batch_id}"),
+            client.get("/api/v1/rerun_batches"),
+            client.post(f"/api/v1/rerun_batches/{batch_id}/cancel"),
+        )
+
+        error = "rerun batches need the database migrated with scripts/migrate-db.py"
+        assert [(r.status_code, r.json()) for r in refused] == [(400, {"error": error})] * 4
+        off = "rerun batches are off until scripts/migrate-db.py is run"
+        (line,) = [l for l in svc.log_path.read_text().splitlines() if off in l]
+        # the log names the level by its first letter
+        assert line.split()[2] == "W"
+        assert client.post(url).status_code == 200
+        tree = svc.client.get_run_downstream(source)
+        assert [n["job_id"] for n in tree["instances"]] == ["child"]

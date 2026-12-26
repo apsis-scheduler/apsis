@@ -555,7 +555,7 @@ def test_upsert_durability(tmp_path):
 
     # fail the DB write on the scheduled -> waiting transition, which sets expected=False and evicts the run from the
     # set of expected runs
-    def failing_update(_run):
+    def failing_update(*_: object, **__: object) -> None:
         raise RuntimeError("simulated DB write failure")
 
     db.run_db.upsert = failing_update

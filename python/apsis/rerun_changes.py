@@ -88,7 +88,7 @@ def _is_path_part(name: str) -> bool:
     return name not in {"", ".", ".."} and "/" not in name and name.isprintable()
 
 
-def _get_env(cfg: dict, run_id: str, word: str) -> tuple[str, str, str]:
+def _get_env(cfg: dict, run_id: str, word: str, *, edited: bool = False) -> tuple[str, str, str]:
     """Returns the env name in `word`, the path template, and the name pattern."""
     env = get_cfg(cfg, "rerun.changes.env", None) or {}
     template = env.get("path")
@@ -97,6 +97,11 @@ def _get_env(cfg: dict, run_id: str, word: str) -> tuple[str, str, str]:
     prefix, suffix = template.split("{env}")
     match = re.fullmatch(re.escape(prefix) + "(.*)" + re.escape(suffix), word, re.DOTALL)
     if match is None or not _is_path_part(match[1]):
+        if edited:
+            raise RunError(
+                f"edited command of {run_id} doesn't start with {template},"
+                f" so its env can't be changed: {word}"
+            )
         raise RunError(f"command of {run_id} doesn't start with {template}: {word}")
     return match[1], template, env["pattern"]
 
@@ -128,7 +133,7 @@ def check_changes(
     if "env" in changes:
         # the env change replaces the first word, after any edit
         word = argv[0]
-        old_name, template, pattern = _get_env(cfg, run.run_id, word)
+        old_name, template, pattern = _get_env(cfg, run.run_id, word, edited="command" in changes)
         if not isinstance(name, str) or not re.fullmatch(pattern, name):
             raise RunError(f"env name {name!r} doesn't match {pattern}")
         if not _is_path_part(name):

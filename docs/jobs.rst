@@ -213,21 +213,24 @@ the job API show the value that applies.  The setting doesn't limit rerunning a
 single run, or the run you name in a rerun with downstream runs.
 
 A rerun of RUN-ID through the API with `downstream` set to `CHOICE` reruns it
-together with the runs downstream of it, as one rerun batch.  Where a run in the batch depends on an
-instance that is also in the batch, a `pinned_dependency` condition takes the
-place of the dependency.  It waits for that one new run to reach one of the
+together with the runs downstream of it, as one rerun batch.  Rerun batches need a database that
+``scripts/migrate-db.py`` has migrated.  The request answers as soon as the batch
+has its ID, and Apsis creates the rest of its runs after that.  If Apsis stops
+before it has made them all, the runs made are complete and the rest aren't made.
+Where a run in the batch depends on an instance that is also in the batch, a
+`pinned_dependency` condition takes the place of the dependency.  It waits for that one new run to reach one of the
 states of the dependency, so an older success doesn't count, and `exist` doesn't
 apply.  The wait follows automatic retries of that run, and if the run or its
-last retry finishes in some other state, the waiting run is skipped.  A run's
-conditions are waited on in order, so a batch run that also waits on something
-earlier in its list is skipped only once it gets to the pinned wait.  A retry of
-a run in a batch stays in the batch.  Instances in a dependency cycle are left
-out of a batch and can be rerun one at a time.
+last retry finishes in some other state, the waiting run is skipped.  A run
+waits on its pinned dependencies first and then on its other conditions in the
+order listed.  A pinned wait has no time limit, and `waiting.max_time` is counted
+from when the last one passes.  A retry of a run in a batch stays in the batch.
+Instances in a dependency cycle are left out of a batch and can be rerun one at a
+time.
 
 `CHOICE` says which instances downstream of RUN-ID are rerun.
 
 - `not-succeeded`: those that didn't succeed
-- `always`: those, and the succeeded ones of jobs with `rerun: always`
 - `everything`: those that didn't succeed and those that did
 
 An instance succeeded if its newest run did, so an older success doesn't count,
@@ -237,10 +240,10 @@ job or one with a run in flight.  An instance is also left out if a parent it
 needs isn't being rerun.  A succeeded instance needs every parent of it
 downstream of RUN-ID, and other instances need those that finished without
 success.  An instance that gets a run in flight or a new run while the batch is
-being created is left alone, as are the instances below it that need it by the
-same rule.  Apsis refuses the whole rerun while RUN-ID or any other run of
-its instance is unfinished, not counting other runs that the scheduler has only
-scheduled.
+being created, or that another batch being created set out to rerun, is left
+alone, as are the instances below it that need it by the same rule.  Apsis
+refuses the whole rerun while RUN-ID or any other run of its instance is
+unfinished, not counting other runs that the scheduler has only scheduled.
 
 
 .. _binding:
