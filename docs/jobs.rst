@@ -212,8 +212,17 @@ A job without `rerun` takes the `rerun.job_default` value from the
 the job API show the value that applies.  The setting doesn't limit rerunning a
 single run, or the run you name in a rerun with downstream runs.
 
-The downstream tree of RUN-ID in the REST API lists the instances downstream of
-it and says for each `CHOICE` whether a rerun would include them.
+A rerun of RUN-ID through the API with `downstream` set to `CHOICE` reruns it
+together with the runs downstream of it, as one rerun batch.  Where a run in the batch depends on an
+instance that is also in the batch, a `pinned_dependency` condition takes the
+place of the dependency.  It waits for that one new run to reach one of the
+states of the dependency, so an older success doesn't count, and `exist` doesn't
+apply.  The wait follows automatic retries of that run, and if the run or its
+last retry finishes in some other state, the waiting run is skipped.  A run's
+conditions are waited on in order, so a batch run that also waits on something
+earlier in its list is skipped only once it gets to the pinned wait.  A retry of
+a run in a batch stays in the batch.  Instances in a dependency cycle are left
+out of a batch and can be rerun one at a time.
 
 `CHOICE` says which instances downstream of RUN-ID are rerun.
 
@@ -227,7 +236,11 @@ count if the instance has other runs.  No choice reruns an instance of a `never`
 job or one with a run in flight.  An instance is also left out if a parent it
 needs isn't being rerun.  A succeeded instance needs every parent of it
 downstream of RUN-ID, and other instances need those that finished without
-success.
+success.  An instance that gets a run in flight or a new run while the batch is
+being created is left alone, as are the instances below it that need it by the
+same rule.  Apsis refuses the whole rerun while RUN-ID or any other run of
+its instance is unfinished, not counting other runs that the scheduler has only
+scheduled.
 
 
 .. _binding:

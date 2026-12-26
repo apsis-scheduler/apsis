@@ -45,6 +45,12 @@ def test_parse_job_ids():
     assert parse("dependents_of=a").job_ids == {"a/down"}
 
 
+def test_parse_rerun_batches():
+    scope = parse("init&types=run&rerun_batches")
+    assert scope == SummaryScope(init=True, types=frozenset({"run"}), rerun_batches=True)
+    assert parse("init&rerun_batches").scoped
+
+
 def test_parse_window():
     scope = parse(
         "init&time=2026-10-14T12:00:00Z&limit=10&grouping=0&path=a&keyword=X&label=l"
@@ -86,6 +92,8 @@ def test_parse_window():
         "time=now&state=bogus",
         "time=now&limit=1&limit=2",
         "time=now&grouping=maybe",
+        "rerun_batches&job_id=a",
+        "rerun_batches&time=now",
     ],
 )
 def test_parse_invalid(query_string):
@@ -136,6 +144,14 @@ def test_window_predicate():
     assert not predicate(run("a/x", {"x": "1"}, labels=()))
     assert predicate({"type": "run_delete", "run_id": "r1", "job_id": "a/x"})
     assert not predicate({"type": "job_add", "job": {"job_id": "a/z", "metadata": {}}})
+
+
+def test_rerun_batches_predicate():
+    predicate = make_summary_predicate(parse("rerun_batches"))
+    run = {"job_id": "a", "rerun_batch": {"id": "b1"}}
+    assert predicate({"type": "run_transition", "run_summary": run})
+    # only the run messages of runs outside a batch are dropped
+    assert [i for i, m in enumerate(MSGS) if predicate(m)] == [0, 1, 2, 3, 4, 7]
 
 
 def test_run_delete_job_id():

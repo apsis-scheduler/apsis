@@ -12,7 +12,7 @@ import pytest
 
 import apsis.downstream
 from apsis.cond import ConstantCondition
-from apsis.cond.dependency import Dependency
+from apsis.cond.dependency import Dependency, PinnedDependency
 from apsis.downstream import (
     CHOICES,
     LeftOut,
@@ -49,8 +49,8 @@ def _needs(job_id: str) -> LeftOut:
     return LeftOut("needs-parent", _inst(job_id))
 
 
-def _left_out(nodes: list[Node], choice: str) -> dict:
-    left_out = get_left_out(nodes, choice)
+def _left_out(nodes: list[Node], choice: str, excluded: tuple[str, ...] = ()) -> dict:
+    left_out = get_left_out(nodes, choice, {_inst(j) for j in excluded})
     return {i.job_id: l for i, l in left_out.items()}
 
 
@@ -76,6 +76,8 @@ def test_rules_for_instances_that_did_not_succeed():
         # the older run is the unfinished one
         _node("busy", "running", "failure"),
         _node("after_busy", "error", parents=("busy",)),
+        _node("dropped", "failure"),
+        _node("after_dropped", "skipped", parents=("dropped",)),
         _node("never", "failure", rerun="never"),
         _node("after_never", "error", parents=("never",)),
         _node("after_after_never", "error", parents=("after_never",)),
@@ -83,12 +85,15 @@ def test_rules_for_instances_that_did_not_succeed():
     expected = {
         "done": LeftOut("succeeded"),
         "busy": LeftOut("in-flight"),
+        "dropped": LeftOut("excluded"),
+        "after_dropped": _needs("dropped"),
         "never": LeftOut("never"),
         "after_never": _needs("never"),
         "after_after_never": _needs("after_never"),
     }
+    # the root is rerun even if named in the exclusions
     for choice in ("not-succeeded", "always"):
-        assert _left_out(nodes, choice) == expected
+        assert _left_out(nodes, choice, ("root", "dropped")) == expected
 
 
 def test_rules_for_instances_that_succeeded():
@@ -101,15 +106,17 @@ def test_rules_for_instances_that_succeeded():
         _node("failed_under_plain", "failure", parents=("plain",)),
         _node("busy", "running"),
         _node("under_busy", "success", parents=("busy",), rerun="always"),
+        _node("dropped", "success", rerun="always"),
         _node("never", "success", rerun="never"),
     ]
-    not_succeeded = _left_out(nodes, "not-succeeded")
-    always = _left_out(nodes, "always")
+    not_succeeded = _left_out(nodes, "not-succeeded", ("dropped",))
+    always = _left_out(nodes, "always", ("dropped",))
     assert always == {
         "plain": LeftOut("succeeded"),
         "under_plain": _needs("plain"),
         "busy": LeftOut("in-flight"),
         "under_busy": _needs("busy"),
+        "dropped": LeftOut("excluded"),
         "never": LeftOut("never"),
     }
     assert set(not_succeeded) == {n.inst.job_id for n in nodes[1:]} - {"failed_under_plain"}
@@ -643,9 +650,10 @@ async def test_tree_reads_the_expected_runs_of_one_job_at_a_time(
 @pytest.mark.asyncio
 async def test_brief_has_the_fields_of_the_run(tmp_path: Path) -> None:
     store = Store(tmp_path / "apsis.db", {"root": ()})
-    store.add("root")
+    root = store.add("root")
     child = store.add("child", state="error")
-    child.conds = [ConstantCondition(True), Dependency("root", child.inst.args)]
+    pinned = PinnedDependency("root", child.inst.args, run_id=root.run_id)
+    child.conds = [ConstantCondition(True), pinned]
     child.meta["state_reason"] = "boom"
     store.run_store.update(child, now())
 

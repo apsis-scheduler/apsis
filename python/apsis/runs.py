@@ -537,7 +537,7 @@ class RunStore:
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
 
     # FIXME: Remove timestamp.
-    def update(self, run, timestamp):
+    def update(self, run: Run, timestamp: Time, *, publish: bool = True) -> None:
         """
         Called when `run` is changed.
 
@@ -560,7 +560,10 @@ class RunStore:
             self.__active_runs.pop(run.run_id, None)
 
         # FIXME: Separate transition() so we don't send this on updates.
-        self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
+        if publish:
+            self.publisher.publish(
+                self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state)
+            )
 
     def remove(self, run_id, *, expected=True):
         """
@@ -828,6 +831,11 @@ class RunStore:
         max_rowid = None if cursor is None else run_number(cursor)
         return self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit)
 
+    def get_newest_unexpected(self, inst: Instance, *, busy: Set[State]) -> Run | None:
+        """Returns the newest run of `inst` that isn't expected, unless one of those is `busy`."""
+        run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args, busy=busy)
+        return None if run_id is None else self.get(run_id)[1]
+
     def query_page(
         self,
         *,
@@ -908,6 +916,19 @@ class RunStore:
             ]
 
         yield from self.__summary_db.query(min_timestamp=self.__min_timestamp())
+
+    def batch_summaries(self) -> Iterator[list[str]]:
+        """Yields pages of summary messages of rerun batch runs in the lookback window."""
+        # expected runs are never in a batch
+        return self.__summary_db.query(min_timestamp=self.__min_timestamp(), rerun_batches=True)
+
+    def batch_start_summaries(self, before: int, limit: int) -> list[str]:
+        """Returns summary messages of the first runs of rerun batches, with no lookback."""
+        return self.__summary_db.query_batch_starts(before, limit)
+
+    def count_states(self, run_ids: list[str]) -> dict[str, int]:
+        """Returns the number of the runs of `run_ids` in each state."""
+        return self.__run_db.count_states(run_ids)
 
     def expected_summaries(self, job_ids: frozenset[str]) -> list[str]:
         """

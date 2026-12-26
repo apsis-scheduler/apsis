@@ -1,10 +1,11 @@
+from collections.abc import Mapping, Sequence
 import logging
 
 from apsis.lib.json import check_schema
 from apsis.lib.py import format_ctor, iterize
-from apsis.runs import Instance, Run, get_bind_args, template_expand
-from apsis.states import State, reachable, state_names
-from .base import RunStoreCondition, _bind
+from apsis.runs import Instance, Run, RunStore, get_bind_args, template_expand
+from apsis.states import State, reachable, state_names, to_states
+from .base import Condition, RunStoreCondition, _bind
 
 log = logging.getLogger(__name__)
 
@@ -159,3 +160,86 @@ class Dependency(RunStoreCondition):
 
                 # Wait for a matching run to transition.
                 await anext(sub)
+
+
+# -------------------------------------------------------------------------------
+
+
+class PinnedDependency(Dependency):
+    """
+    Waits for one run of a job instance, or its last retry, to reach a state or states.
+    """
+
+    def __init__(
+        self,
+        job_id: str,
+        args: Mapping[str, str],
+        *,
+        run_id: str,
+        states: State | frozenset[State] = Dependency.DEFAULT_STATE,
+    ):
+        super().__init__(job_id, args, states=states)
+        self.run_id = run_id
+
+    def __str__(self) -> str:
+        inst = Instance(self.job_id, self.args)
+        return f"dependency {inst} run {self.run_id} is {join_states(self.states)}"
+
+    def to_jso(self) -> dict:
+        return {**super().to_jso(), "run_id": self.run_id}
+
+    @classmethod
+    def from_jso(cls, jso: dict) -> "PinnedDependency":
+        with check_schema(jso) as pop:
+            return cls(
+                pop("job_id"),
+                pop("args"),
+                run_id=pop("run_id"),
+                states=frozenset(to_states(pop("states", default=cls.DEFAULT_STATE))),
+            )
+
+    async def wait(self, run_store: RunStore) -> bool | Condition.Transition:
+        inst = Instance(self.job_id, self.args)
+        run_id = self.run_id
+        # a run can go through these and move on before the wait wakes
+        passing = self.states & UNFINISHED_STATES
+        with run_store.publisher.subscription(
+            predicate=lambda m: m.job_id == self.job_id and m.args == self.args
+        ) as sub:
+            while True:
+                try:
+                    _, run = run_store.get(run_id)
+                except LookupError:
+                    return self.Transition(State.error, f"no run {run_id} of {inst}")
+                retry = run.meta.get("retry", {})
+                if run.state in RETRIED_STATES and retry.get("pending"):
+                    run_id = retry["next"]
+                elif run.state in self.states:
+                    return True
+                elif run.state.finished:
+                    return self.Transition(
+                        State.skipped, f"upstream run {run_id} of {inst} is {run.state.name}"
+                    )
+                else:
+                    msgs = [await anext(sub), *sub.drain()]
+                    if any(m.run_id == run_id and m.state in passing for m in msgs):
+                        return True
+                    # start again from the pinned run since it may have been marked
+                    run_id = self.run_id
+
+
+def pin(conds: Sequence[Condition], run_ids: Mapping[Instance, str]) -> list[Condition]:
+    """Returns `conds` with each dependency on an instance in `run_ids` pinned to its run."""
+    return [
+        PinnedDependency(c.job_id, c.args, run_id=run_ids[inst], states=c.states)
+        if type(c) is Dependency and (inst := Instance(c.job_id, c.args)) in run_ids
+        else c
+        for c in conds
+    ]
+
+
+def get_pins(conds: Sequence[Condition] | None) -> dict[Instance, str]:
+    """Returns the pinned run ID of each instance that `conds` pin."""
+    return {
+        Instance(c.job_id, c.args): c.run_id for c in conds or () if isinstance(c, PinnedDependency)
+    }

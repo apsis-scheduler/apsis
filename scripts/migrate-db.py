@@ -9,7 +9,13 @@ from contextlib import closing
 import logging
 from pathlib import Path
 
-from apsis.sqlite import SCHEDULE_TIME_SQL, SqliteDB
+from apsis.sqlite import (
+    SCHEDULE_TIME_SQL,
+    SUMMARY_BATCH_NUMBER_SQL,
+    SUMMARY_BATCH_SQL,
+    SUMMARY_BATCH_START_SQL,
+    SqliteDB,
+)
 
 
 log = logging.getLogger()
@@ -127,6 +133,11 @@ def migrate_2_4_0(db: SqliteDB):
     # part 1: index migration
     conn.execute("DROP INDEX IF EXISTS index_runs_job_id")
 
+    # a second run would set valid runs scheduled long ago to error
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_runs_job_args'").fetchone():
+        log.info("already has idx_runs_job_args, skipping")
+        return
+
     log.info("rewriting runs.args to canonical form")
     cursor = conn.execute("SELECT rowid, args FROM runs")
     batch = []
@@ -208,6 +219,24 @@ def migrate_2_11_0(db: SqliteDB) -> None:
     conn.commit()
 
 
+def migrate_2_12_0(db: SqliteDB) -> None:
+    """
+    Add the indexes backing the lists of rerun batch runs and of rerun batches.
+    """
+    conn = db.conn
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_run_summary_batch ON run_summary (timestamp)"
+        f" WHERE {SUMMARY_BATCH_SQL} IS NOT NULL"
+    )
+    log.info("created idx_run_summary_batch")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_run_summary_batch_start"
+        f" ON run_summary ({SUMMARY_BATCH_NUMBER_SQL}) WHERE {SUMMARY_BATCH_START_SQL}"
+    )
+    log.info("created idx_run_summary_batch_start")
+    conn.commit()
+
+
 def main():
     parser = ArgumentParser()
     parser.add_argument("path", metavar="PATH", type=Path, help="migrate db file PATH")
@@ -220,6 +249,7 @@ def main():
         migrate_2_4_5(db)
         migrate_2_8_0(db)
         migrate_2_11_0(db)
+        migrate_2_12_0(db)
 
         db.conn.commit()
 

@@ -8,6 +8,7 @@ from ora import Time, now
 import traceback
 from typing import TYPE_CHECKING
 
+from apsis.cond.dependency import get_pins
 from apsis.lib.cmpr import compress_async
 from apsis.program.base import (
     Output,
@@ -95,15 +96,27 @@ async def _retry(apsis: "Apsis", run: Run) -> dict:
 async def _schedule_retry(apsis: "Apsis", run: Run, retry: dict, time: Time) -> str | None:
     """Schedules the next attempt of `run` at `time` and returns its run ID, or none if it can't."""
     meta = {
-        "attempt": retry["attempt"] + 1,
-        "count": retry["count"],
-        "original": retry.get("original", run.run_id),
+        "retry": {
+            "attempt": retry["attempt"] + 1,
+            "count": retry["count"],
+            "original": retry.get("original", run.run_id),
+        }
     }
+    batch = run.meta.get("rerun_batch")
+    if batch is not None:
+        # a retry stays in the batch, without the header the first run has
+        meta["rerun_batch"] = {"id": batch["id"]}
     try:
-        new_run = await apsis.rerun(run, time=time, meta={"retry": meta})
+        new_run = await apsis.rerun(run, time=time, meta=meta, pins=get_pins(run.conds))
     except Exception:
         apsis.run_log.exc(run, "scheduling retry failed")
         return None
+    if batch is not None:
+        try:
+            pinned = list(get_pins(new_run.conds).values())
+            apsis.add_to_batch(batch["id"], new_run.run_id, pinned=pinned)
+        except Exception:
+            apsis.run_log.exc(run, "adding retry to rerun batch failed")
     if new_run.state == State.error:
         apsis.run_log.info(run, f"retry {new_run.run_id} could not be scheduled")
         return None
