@@ -211,7 +211,7 @@ def _rerun_job(rerun):
     return Job.from_jso(jso, "test job")
 
 
-@pytest.mark.parametrize("rerun", ["always", "not-succeeded", "never"])
+@pytest.mark.parametrize("rerun", ["not-succeeded", "never"])
 def test_rerun_jso(rerun):
     job = _rerun_job(rerun)
     assert job.rerun == rerun
@@ -228,5 +228,5 @@ def test_rerun_job_eq():
 
 
 def test_rerun_invalid():
-    with pytest.raises(SchemaError, match="rerun must be one of always, not-succeeded, never"):
+    with pytest.raises(SchemaError, match="rerun must be one of not-succeeded, never"):
         _rerun_job("sometimes")

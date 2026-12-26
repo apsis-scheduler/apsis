@@ -48,10 +48,10 @@ def _recv_job_reruns(ws: ClientConnection, count: int) -> dict[str, str]:
 
 
 def test_job_rerun_setting():
-    svc = ApsisService(cfg={"rerun": {"job_default": "always"}})
-    dump_job(svc.jobs_dir, _job("set", rerun="never"))
+    svc = ApsisService(cfg={"rerun": {"job_default": "never"}})
+    dump_job(svc.jobs_dir, _job("set", rerun="not-succeeded"))
     dump_job(svc.jobs_dir, _job("unset"))
-    expected = {"set": "never", "unset": "always"}
+    expected = {"set": "not-succeeded", "unset": "never"}
     with svc:
         assert {j: svc.client.get_job(j)["rerun"] for j in expected} == expected
         assert {j["job_id"]: j["rerun"] for j in svc.client.get_jobs()} == expected
@@ -66,4 +66,4 @@ def test_job_rerun_setting():
             dump_job(svc.jobs_dir, _job("set"))
             dump_job(svc.jobs_dir, _job("new"))
             svc.client.reload_jobs()
-            assert _recv_job_reruns(ws, 2) == {"set": "always", "new": "always"}
+            assert _recv_job_reruns(ws, 2) == {"set": "never", "new": "never"}

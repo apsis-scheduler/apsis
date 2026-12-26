@@ -123,7 +123,7 @@ Rerun
 -----
 
 ``rerun.job_default`` is the ``rerun`` value of a job that doesn't set one, and
-must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
+must be ``not-succeeded`` or ``never``.  It defaults to
 ``not-succeeded``.  See :doc:`jobs` for what each value means.
 
 The downstream tree of a run lists the job instances, a job and its args, that
