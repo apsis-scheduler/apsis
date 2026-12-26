@@ -283,7 +283,8 @@ Each INSTANCE is:
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
 - `waits_on` lists the instances outside the tree that the run `run_id` depends
-  on and that have runs, all finished and none in a state the dependency accepts.
+  on and that have runs, all finished or left in the `new` state and none in a
+  state the dependency accepts.
 - `run_id` is the run that decides the instance, which is the newest run that
   is scheduled, waiting, starting, running or stopping, else the newest run,
   passing over runs left in the `new` state and runs the scheduler has only

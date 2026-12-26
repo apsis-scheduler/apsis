@@ -160,6 +160,21 @@ def test_parent_later_in_walk_order():
     # a later parent on its own leaves nothing out
     assert _left_out(nodes("always"), "not-succeeded") == {}
 
+    chain = [
+        _node("root", "failure", parents=()),
+        _node("a", "failure", parents=("root", "c", "b")),
+        _node("b", "failure", parents=("root", "c", "off")),
+        _node("c", "failure", parents=("root", "off")),
+        _node("off", "failure", rerun="never"),
+    ]
+    # b is reached before c is left out, and a is reached again after both are
+    assert _left_out(chain, "not-succeeded") == {
+        "a": _needs("c"),
+        "b": _needs("off"),
+        "c": _needs("off"),
+        "off": LeftOut("never"),
+    }
+
 
 @pytest.mark.parametrize(
     "parents, cycle",
