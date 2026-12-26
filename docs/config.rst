@@ -33,6 +33,12 @@ config file.
       downstream:
         window_before: 3 days   # duration
         window_after: 7 days    # duration
+      changes:
+        users: []               # who may rerun with changes
+        # env:
+        #   path: /opt/envs/{env}/bin/run
+        #   pattern: '[0-9]{8}'
+        command: false          # whether they may edit the command
 
     schedule:
       since: null               # now, or YYYY-MM-DDTHH:MM:SSZ
@@ -101,6 +107,8 @@ or rerun, and queued and running jobs continue normally.  Registered jobs are
 unaffected.
 
 
+.. _proxy-auth:
+
 Proxy auth
 ----------
 
@@ -141,6 +149,80 @@ The window is the
 schedule times from ``rerun.downstream.window_before`` before to
 ``rerun.downstream.window_after`` after that of the run asked about.  Both are
 durations, which default to three days and seven days.
+
+
+Rerun with changes
+~~~~~~~~~~~~~~~~~~
+
+A user listed in ``rerun.changes.users`` can rerun a run on a different env, such
+as another released build of the code it runs.  This is off by default.
+
+.. code:: yaml
+
+    rerun:
+      changes:
+        users: [alice]
+        env:
+          path: /opt/envs/{env}/bin/run
+          pattern: '[0-9]{8}'
+
+``rerun.changes.env.path`` is the first word of the commands whose env can be
+changed, with ``{env}`` exactly once where the env name goes.  It has to match
+that whole word, and the env name has to be a printable single part of the path.
+``rerun.changes.env.pattern`` is a regular expression that a new env name must
+match in full.  Give both or neither.
+Apsis doesn't check that the new command exists before running it.
+
+``rerun.changes.users`` is a list of user names as ``apsis`` logs them, lowercase
+and without a realm.  Changes need :ref:`proxy auth <proxy-auth>`, since without
+it Apsis doesn't know who is asking.
+
+.. warning::
+
+    An allowed user can run any job whose command matches the path on any env
+    name that matches the pattern, including an old or unreviewed one, with the
+    job's user and permissions.  Allow only people who may do that for every such
+    job, and keep the pattern as tight as the env names allow.
+
+The new run runs its job's current command, not that of the run being rerun, with
+the first word replaced by the path to the new env.  It keeps the change through
+a jobs reload and a restart, and so do its automatic retries.  A plain rerun of
+it goes back to the job's command.
+
+If the job's command no longer starts with the word that was replaced, an env
+change isn't applied.  A new run, such as a retry, then ends in error, and a
+waiting or scheduled run keeps the command it had.
+
+With ``rerun.changes.command: true``, the listed users can also rerun a run with
+its command edited.  It is off unless the value is ``true``.
+
+.. code:: yaml
+
+    rerun:
+      changes:
+        users: [alice]
+        command: true
+
+.. warning::
+
+    This lets the listed users run any command as the job's user, on the job's
+    agent.  Neither the job nor ``rerun.changes.env`` limits what the command
+    may be.  List only people who may do that for every job that has a command
+    list, shell command jobs included.  A changed run that succeeds counts as a
+    success of its job instance, so runs that depend on it go ahead and its
+    actions fire.
+
+The command is edited as one string and split into words the way a shell splits
+them, and Apsis adds no shell to run them, so ``$HOME``, ``;``, ``|``, and ``>``
+are plain text unless the command runs a shell itself.  A shell command job's
+command does, since it is ``/usr/bin/bash -c`` and the script, so bash still
+reads them in the script.  Templates such as ``{{ date }}`` aren't expanded in an
+edited command.
+
+The edited command replaces the job's whole command list, and nothing else about
+the run.  The change is kept and dropped as an env change is, except that it
+holds even if the job's command changes.  An env change sent with it applies to
+the first word of the edited command.
 
 
 Schedule

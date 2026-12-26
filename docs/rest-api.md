@@ -111,6 +111,46 @@ join, and, if a run of the batch waits on another, `pinned`, which maps each run
 that waits to the run IDs it waits on.  A run summary of a run in a batch has
 `rerun_batch`, which is that metadata without `run_ids` and `pinned`.
 
+### Rerun a run with changes
+
+See "Rerun with changes" in the config docs for who may do this and what the new
+run runs.  To rerun a run on a different env:
+```
+POST /api/v1/runs/RUN-ID/rerun
+request = {"changes": {"env": "NAME"}}
+```
+
+- The new run's `rerun_changes` metadata is `{"user": "USER", "env": {"from":
+  "OLD-NAME", "to": "NAME", "from_path": "OLD-FIRST-WORD", "path":
+  "NEW-FIRST-WORD"}}`.
+- `changes` may be sent with `downstream`, in which case it applies to RUN-ID
+  and never to the downstream runs.  `rerun_root` must not be false.
+- A user who may not rerun with changes is a 403.
+- Any other refusal is a 400 with the reason.
+
+To rerun a run with its command edited:
+```
+POST /api/v1/runs/RUN-ID/rerun
+request = {"changes": {"command": "STRING"}}
+```
+
+- `rerun_changes` metadata then has `"command": {"from": ["OLD-WORD", ...],
+  "to": ["NEW-WORD", ...]}`.
+- `env` may be sent with `command`, in which case it applies to the first word of
+  the edited command.
+- `STRING` can be at most 100,000 characters.
+
+To find what you may change on a rerun of a run:
+```
+GET /api/v1/runs/RUN-ID/rerun_changes
+response = {"env": {"current": "OLD-NAME", "pattern": "PATTERN"},
+            "command": {"current": "STRING"}}
+```
+
+Both `current` values come from the job's current command and not from RUN-ID's.
+Each key is there only if you may make that change.  A run ID in the command is
+RUN-ID's.
+
 ### List rerun batches
 
 To list rerun batches older than one, however old they are:

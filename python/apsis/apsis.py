@@ -42,8 +42,9 @@ from .lib.parse import nparse_duration
 from .lib.py import get_cfg, more_gc_stats
 from .lib.sys import to_signal
 from .output import OutputStore
-from .program.base import _InternalProgram
+from .program.base import _InternalProgram, Program
 from .program.base import Output, OutputMetadata
+from .rerun_changes import META_KEY, apply_changes, describe_changes
 from . import runs
 from .run_log import RunLog
 from .run_snapshot import snapshot_run
@@ -623,6 +624,13 @@ class Apsis:
         else:
             raise RunError(f"can't start {run.run_id} in state {run.state.name}")
 
+    def get_job_program(self, run: Run) -> Program:
+        """Returns the program the job of `run` binds now, without changes, or raises RunError."""
+        try:
+            return self.__bind_copy(run, {}, {}).program
+        except Exception as exc:
+            raise RunError(f"can't bind the job of {run.run_id}: {exc}") from exc
+
     async def refresh(self, run: Run) -> None:
         """
         Rebinds a scheduled or waiting run to the current config of its job.
@@ -695,28 +703,34 @@ class Apsis:
         :raise RunError:
           The job's current config doesn't bind for `run`.
         """
+        meta = {META_KEY: run.meta[META_KEY]} if META_KEY in run.meta else {}
         try:
-            return self.__bind_copy(run, get_pins(run.conds))
+            return self.__bind_copy(run, get_pins(run.conds), meta)
         except Exception as exc:
             raise RunError(f"can't refresh {run.run_id}: {exc}") from exc
 
-    def __bind_copy(self, run: TreeRun, pins: Mapping[Instance, str]) -> Run:
-        """Returns a new run with the instance and ID of `run`, bound."""
+    def __bind_copy(self, run: TreeRun, pins: Mapping[Instance, str], meta: dict) -> Run:
+        """Returns a new run with the instance and ID of `run`, given `meta` and bound."""
         fresh = Run(run.inst)
         fresh.run_id = run.run_id
+        fresh.meta.update(meta)
         self.__bind(fresh, pins)
         return fresh
 
     def __bind(self, run: Run, pins: Mapping[Instance, str]) -> None:
         """
         Binds `run` to the current config of its job, pins its dependencies on
-        the instances in `pins`, and attaches the job's labels.
+        the instances in `pins`, attaches the job's labels, and applies the
+        changes it records.
         """
+        # off the run until applied, so one that fails to bind has no record
+        changes = run.meta.pop(META_KEY, None)
         job = self.jobs.get_job(run.inst.job_id)
         validate_args(run, job.params)
         bind(run, job, self.jobs)
         run.conds = pin(run.conds, pins)
         run.meta["job"] = {"labels": job.meta.get("labels", [])}
+        apply_changes(run, changes)
 
     async def __cancel_wait(self, run: Run, operation: str) -> None:
         """
@@ -774,6 +788,7 @@ class Apsis:
         meta: dict | None = None,
         user: str | None = None,
         pins: Mapping[Instance, str] | None = None,
+        changes: dict | None = None,
     ) -> Run:
         """
         Creates a rerun of `run`.
@@ -785,13 +800,21 @@ class Apsis:
           Initial metadata for the rerun.
         :param pins:
           Run ID to wait on for each upstream instance to pin.
+        :param changes:
+          If not none, record from `check_changes` of what to change.
         """
         # Create the new run.
         log.info(f"rerun: {run.run_id} at {time or 'now'}")
+        if changes is not None:
+            meta = (meta or {}) | {META_KEY: changes}
         new_run = await self.schedule(
             time, run.inst, stop_time=run.times.get("stop", None), meta=meta, user=user, pins=pins
         )
-        self.run_log.info(new_run, by_user(f"scheduled as rerun of {run.run_id}", user))
+        msg = f"scheduled as rerun of {run.run_id}"
+        # a run that failed to bind has no record
+        if changes is not None and META_KEY in new_run.meta:
+            msg += describe_changes(changes)
+        self.run_log.info(new_run, by_user(msg, user))
         return new_run
 
     def __get_busy(self, inst: Instance) -> list[Run]:
@@ -823,7 +846,7 @@ class Apsis:
         for page in chunks(nodes, PAGE_RUNS):
             for node in page:
                 try:
-                    fresh = self.__bind_copy(node.runs[-1], {})
+                    fresh = self.__bind_copy(node.runs[-1], {}, {})
                 except Exception:
                     # it keeps its old parents and creating its run says what's wrong
                     continue
@@ -839,6 +862,7 @@ class Apsis:
         include: Set[Instance] | None = None,
         rerun_root: bool = True,
         user: str | None = None,
+        changes: dict | None = None,
     ) -> Batch:
         """
         Reruns `run` and the downstream instances a `choice` rerun includes,
@@ -848,6 +872,8 @@ class Apsis:
           The only downstream instances that may be rerun, or `None` for all.
         :param rerun_root:
           If false, rerun only the downstream instances.
+        :param changes:
+          If not none, record from `check_changes` of what to change on `run` only.
         :raise RunError:
           No runs were created.
         """
@@ -879,7 +905,7 @@ class Apsis:
             # a task of its own, which carries on if the caller is cancelled
             task = self.__batch_tasks.add(
                 f"rerun batch of {run.run_id} {id(batch)}",
-                self.__create_batch(batch, run, choice, tree.nodes, order, user),
+                self.__create_batch(batch, run, choice, tree.nodes, order, user, changes),
             )
         except BaseException:
             self.__batch_roots.discard(run.inst)
@@ -900,6 +926,7 @@ class Apsis:
         nodes: Sequence[Node],
         order: Sequence[Node],
         user: str | None,
+        changes: dict | None,
     ) -> RunError | None:
         """Creates the runs of `batch` for the nodes in `order`, or returns why it won't."""
         root = nodes[0]
@@ -937,7 +964,13 @@ class Apsis:
                         continue
 
                 meta = {"rerun_batch": {"id": batch.batch_id}} if batch.run_ids else {}
-                new_run = await self.rerun(prior, meta=meta, user=user, pins=created)
+                new_run = await self.rerun(
+                    prior,
+                    meta=meta,
+                    user=user,
+                    pins=created,
+                    changes=changes if node is root else None,
+                )
                 created[node.inst] = new_run.run_id
                 batch.run_ids.append(new_run.run_id)
                 header = None

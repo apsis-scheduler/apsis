@@ -358,5 +358,6 @@ As a result, these rules generally describe a run's relationship to its job:
    conditions, and actions, unless the change didn't fit the run.
 
 3. If you rerun a run, the rerun always reflects its job's current program,
-   conditions, and actions.
+   conditions, and actions.  A :ref:`rerun with changes <config>` also reflects
+   them, apart from what it changes.
 
