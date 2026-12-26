@@ -273,6 +273,16 @@ describe('RerunBatchesView', () => {
       expect(ids()).toEqual(['b20'])
       expect(urls().length).toBe(4)
       expect(button()).toBe(null)
+
+      // leaving the page while a page is being read ends the reading
+      vm.$destroy()
+      vm = new (Vue.extend(RerunBatchesView))({router}).$mount()
+      global.fetch.mockReturnValueOnce(Promise.resolve(reply([older('b30')], true)))
+      await vm.$nextTick()
+      button().click()
+      vm.$destroy()
+      await settle()
+      expect(urls().length).toBe(5)
     })
 
     it('shows why a load failed and can be clicked again', async () => {

@@ -318,6 +318,22 @@ describe('rerun panel', () => {
     await click(box('Rerun options/inputs(date=2026-12-05)'))
     expect(rows()[3]).toBe('1 [x] report/funding(date=2026-12-05)')
     expect(footer()).toEqual(['this run + 5 dependents', 'Rerun 6'])
+
+    // a parent the choice leaves out is not named or counted
+    await click(button('Cancel'))
+    await openDownstream({instances: [
+      instance('books/load', 'error', [ROOT]),
+      instance('books/check', 'success', [id('books/load')], out('succeeded'), IN),
+      instance('books/report', 'error', [id('books/check')]),
+      instance('books/close', 'error', [id('books/load'), id('books/check')]),
+    ]})
+    await click(box('Rerun books/load(date=2026-12-05)'))
+    expect(rows()).toEqual([
+      '0 [ ] books/load(date=2026-12-05)',
+      '1 [ ]! books/check(date=2026-12-05)',
+      '2 [ ]! books/report(date=2026-12-05) needs books/load',
+      '1 [ ]! books/close(date=2026-12-05) needs books/load',
+    ])
   })
 
   test('a group opens into its instances and ticks, unticks and partly ticks them', async () => {

@@ -107,6 +107,11 @@ export default {
     setSummaryScope(BATCHES_SCOPE)
   },
 
+  beforeDestroy() {
+    // computed values stop updating, so reading older pages can't tell when to stop
+    this.destroyed = true
+  },
+
   computed: {
     // a row for each batch whose first run is loaded or that was read as older, newest first
     batches() {
@@ -174,7 +179,7 @@ export default {
         // the first pages may have only batches filtered out or shown already, since a loaded one
         // can be older than one that isn't loaded
         let found = false
-        while (!found && this.more) {
+        while (!found && this.more && !this.destroyed) {
           url = api.getRerunBatchesUrl(this.before)
           const response = await fetch(url)
           if (!response.ok) {

@@ -1,6 +1,6 @@
 import {
-  difference, flatMap, groupBy, intersection, isEmpty, isEqual, sortBy, sumBy, toPairs, union,
-  uniq, uniqWith,
+  difference, flatMap, groupBy, intersection, isEmpty, isEqual, keyBy, sortBy, sumBy, toPairs,
+  union, uniq, uniqWith,
 } from 'lodash'
 
 import { isComplete, joinArgs } from '@/runs'
@@ -226,18 +226,22 @@ function jobsNote(instances, verb, tail, severalTail = tail) {
  * @returns {Object<string, {text: string, jobs: string[]}>}
  */
 export function getReasons(instances, choice, unticked, blocked) {
+  const byKey = keyBy(instances, instanceKey)
   const needs = parents => jobsNote(parents, 'needs', '', ' that aren\'t being rerun')
   const notRerun = parent => {
     const key = instanceKey(parent)
-    return blocked.has(key) || unticked.includes(key)
+    return (blocked.has(key) || unticked.includes(key)) && byKey[key].choices[choice].included
   }
   const reasons = {}
   for (const instance of instances) {
     const key = instanceKey(instance)
     const { included, reason, parent } = instance.choices[choice]
     if (included) {
-      if (blocked.has(key))
-        reasons[key] = needs(instance.parents.filter(notRerun))
+      if (blocked.has(key)) {
+        const parents = instance.parents.filter(notRerun)
+        // name the row the user unticked if no parent is left to name
+        reasons[key] = needs(parents.length > 0 ? parents : [byKey[blocked.get(key)]])
+      }
     }
     else if (reason === 'needs-parent')
       reasons[key] = needs([parent])
