@@ -108,7 +108,7 @@ def test_rerun_downstream_sends_shown_instances(
         run = Run(Instance(job_id, {"date": "2026-01-02"}))
         run.run_id, run.state = f"r{number}", State[state]
         nodes.append(Node(run.inst, [run], "always", parents=[n.inst for n in nodes[:1]]))
-    tree = Tree(nodes, False).to_jso()
+    tree = Tree(nodes).to_jso()
     sent = []
 
     def rerun_batch(*_: object, **kwargs: object) -> dict:
@@ -137,7 +137,6 @@ def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         "root": root | {"state": "success", "state_reason": None},
         "instances": [],
         "counts": {"not-succeeded": 0, "always": 0},
-        "truncated": False,
     }
     reply = {"runs": {"r2": {}}, "rerun_batch": {"id": "b2", "run_ids": ["r2"], "changed": []}}
 
