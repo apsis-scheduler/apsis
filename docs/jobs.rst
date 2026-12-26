@@ -237,11 +237,9 @@ count if the instance has other runs.  No choice reruns an instance of a `never`
 job or one with a run in flight.  An instance is also left out if a parent it
 needs isn't being rerun.  A succeeded instance needs every parent of it
 downstream of RUN-ID, and other instances need those that finished without
-success.  In a tree cut short at ``rerun.downstream.max_runs``, an instance can
-be rerun while a parent past the cut is not, and then waits on that parent as a
-plain dependency.  An instance that gets a run in flight or a new run while the
-batch is being created is left alone, as are the instances below it that need it
-by the same rule.  Apsis refuses the whole rerun while RUN-ID or any other run of
+success.  An instance that gets a run in flight or a new run while the batch is
+being created is left alone, as are the instances below it that need it by the
+same rule.  Apsis refuses the whole rerun while RUN-ID or any other run of
 its instance is unfinished, not counting other runs that the scheduler has only
 scheduled.
 

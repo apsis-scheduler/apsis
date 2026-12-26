@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator
 import ujson
 
 from .exc import SchemaError
-from .states import State, TRANSITIONS, ACTIVE_STATES, to_state
+from .states import State, TRANSITIONS, ACTIVE_STATES, to_state, to_states
 from .lib.asyn import KeyPublisher
 from .lib.calendar import get_calendar
 from .lib.itr import chunks
@@ -340,8 +340,19 @@ class RunBrief:
     @property
     def upstream(self) -> frozenset[Instance]:
         """The instances that the run's dependencies name."""
+        return self.__parsed[0]
+
+    @property
+    def dependencies(self) -> list[tuple[Instance, frozenset[State]]]:
+        """The instance and states of each of the run's dependencies."""
+        # converted only here since few runs are asked
+        return [(i, frozenset(to_states(s))) for i, s in self.__parsed[1]]
+
+    @property
+    def __parsed(self) -> tuple[frozenset[Instance], tuple[tuple[Instance, object], ...]]:
+        """The stored conditions, parsed."""
         try:
-            return _parse_upstream(self.conds_json or "[]")
+            return _parse_dependencies(self.conds_json or "[]")
         except LookupError as exc:
             # an unknown type or a missing key
             raise SchemaError(f"bad condition of {self.run_id}: {exc!r}") from exc
@@ -349,17 +360,20 @@ class RunBrief:
 
 # runs of one instance mostly have the same conditions
 @functools.lru_cache(maxsize=4096)
-def _parse_upstream(conds_json: str) -> frozenset[Instance]:
-    """Returns the instances that the dependencies in stored conditions name."""
+def _parse_dependencies(
+    conds_json: str,
+) -> tuple[frozenset[Instance], tuple[tuple[Instance, object], ...]]:
+    """Returns the instances that stored dependencies name, and each of them with its states."""
     # the conditions import this module
     from .cond.base import Condition
     from .cond.dependency import Dependency
 
-    return frozenset(
-        Instance(c["job_id"], c.get("args", {}))
+    dependencies = tuple(
+        (Instance(c["job_id"], c.get("args", {})), c.get("states", Dependency.DEFAULT_STATE))
         for c in ujson.loads(conds_json)
         if issubclass(Condition.TYPE_NAMES.get_type(c["type"]), Dependency)
     )
+    return frozenset([i for i, _ in dependencies]), dependencies
 
 
 def validate_args(run, params):
@@ -797,6 +811,18 @@ class RunStore:
     def get_briefs(self, run_ids: Iterable[str]) -> list[RunBrief]:
         """Returns briefs of `run_ids` in the DB."""
         return self.__run_db.query_briefs(run_ids)
+
+    def get_unmet(
+        self, dependencies: Iterable[tuple[Instance, frozenset[State]]], *, busy: Set[State]
+    ) -> set[tuple[Instance, frozenset[State]]]:
+        """Returns the instance and states pairs with runs, none in one of the states or `busy`."""
+        dependencies = list(dependencies)
+        unmet = self.__run_db.query_unmet(dependencies, busy=busy)
+        job_ids = {i.job_id for i, _ in unmet}
+        expected = {(r.inst, r.state) for j in job_ids for r in self.get_expected_runs(j)}
+        return {
+            (i, states) for i, states in unmet if not any((i, s) in expected for s in states | busy)
+        }
 
     def page_briefs(self, job_id: str, *, cursor: str | None, limit: int) -> list[RunBrief]:
         """Returns briefs of up to `limit` DB runs of `job_id` below `cursor`, newest first."""

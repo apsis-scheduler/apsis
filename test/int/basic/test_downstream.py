@@ -71,6 +71,7 @@ def test_failed_chain():
             "state_reason": None,
             "rerun": "not-succeeded",
             "parents": [],
+            "waits_on": [],
         }
         assert tree["instances"][0] == {
             "job_id": "load",
@@ -81,11 +82,11 @@ def test_failed_chain():
             "state_reason": reason,
             "rerun": "not-succeeded",
             "parents": [{"job_id": "fetch", "args": args}],
+            "waits_on": [],
             "choices": {"not-succeeded": included, "always": included, "everything": included},
         }
         assert [n["job_id"] for n in tree["instances"]] == ["load", "report"]
         assert tree["counts"] == {"not-succeeded": 2, "always": 2, "everything": 2}
-        assert tree["truncated"] is False
 
         lines = _dry_run(svc, fetch, "not-succeeded")
         report_reason = f"waiting for dependency load(date={DATE}) is success: timeout after 1.0 s"

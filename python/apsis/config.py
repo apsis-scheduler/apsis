@@ -17,8 +17,6 @@ RERUN_JOB_DEFAULT = "not-succeeded"
 # seconds before and after the root run that the downstream tree looks at
 RERUN_WINDOW_BEFORE = 3 * 86400
 RERUN_WINDOW_AFTER = 7 * 86400
-# most downstream instances in the tree
-RERUN_MAX_RUNS = 500
 
 # -------------------------------------------------------------------------------
 
@@ -85,9 +83,6 @@ def check(cfg, base_path: Path):
             set_cfg(cfg, path, default)
         elif not math.isfinite(duration):
             raise ValueError(f"{path} must be finite: {duration}")
-    max_runs = get_cfg(cfg, "rerun.downstream.max_runs", RERUN_MAX_RUNS)
-    if not isinstance(max_runs, int) or isinstance(max_runs, bool) or max_runs < 1:
-        raise ValueError("rerun.downstream.max_runs must be a positive integer")
 
     changes = get_cfg(cfg, "rerun.changes", None) or {}
     if not isinstance(changes, dict):

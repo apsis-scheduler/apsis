@@ -87,7 +87,6 @@ function downstream(rootState) {
       choices: {'not-succeeded': choice, everything: choice},
       run_id: 'r9',
     }],
-    truncated: false,
     counts: {'not-succeeded': 1, everything: 1},
   })
 }
@@ -379,7 +378,7 @@ describe('rerun batch page', () => {
     await respond(batch(FINISHED))
     await click('.rerun-failed', 'Rerun failed')
     await respond(startRun('failure'))
-    await respond(ok({root: {...ROOT, state: 'failure'}, instances: [], truncated: false, counts: {}}))
+    await respond(ok({root: {...ROOT, state: 'failure'}, instances: [], counts: {}}))
     find('.submit').click()
     await flush()
     expect(fetches[0].options).toEqual({method: 'POST'})

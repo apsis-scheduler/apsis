@@ -97,7 +97,6 @@ function tree(fields) {
   return ok({
     root: {...ROOT, state: 'failure', rerun: 'not-succeeded'},
     instances: INSTANCES,
-    truncated: false,
     counts: {'not-succeeded': 5, always: 5, everything: 6},
     ...fields,
   })
@@ -218,7 +217,6 @@ describe('rerun panel', () => {
     ])
     expect(all('li .state .name').map(text)).toEqual(
       ['error', 'error', 'error', 'error', 'failure', 'skipped', 'success', 'running', 'error'])
-    expect(find('.truncated')).toBe(null)
     expect(footer()).toEqual(['this run + 5 dependents', 'Rerun 6'])
   })
 
@@ -597,9 +595,8 @@ describe('rerun panel', () => {
     expect(panel()).toBe(null)
   })
 
-  test('a truncated tree says how much is shown, and a never job warns', async () => {
-    await openDownstream({truncated: true, root: {...ROOT, rerun: 'never'}})
-    expect(text(find('.truncated'))).toBe('The tree is cut short and shows 10 instances.')
+  test('a never job warns', async () => {
+    await openDownstream({root: {...ROOT, rerun: 'never'}})
     expect(text(find('.warning'))).toBe(
       'This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.')
     expect(submit().disabled).toBe(false)
