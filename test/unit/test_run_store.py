@@ -3,9 +3,11 @@ Tests for RunStore with real SQLite database.
 """
 
 from collections.abc import Iterable
+from pathlib import Path
 
 import ora
 import random
+import sqlite3
 import ujson
 
 import pytest
@@ -171,6 +173,38 @@ def test_run_store_query_with_args(tmp_path):
     assert result == []
 
 
+def test_expected_runs_by_job_through_every_change(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+
+    def check(**jobs: list[Run]) -> None:
+        """Checks that lookups by each job find just its expected runs, in order."""
+        for job_id, runs in jobs.items():
+            assert store.get_expected_runs(job_id) == runs
+            assert store.count_runs(job_id=job_id, state=State.scheduled) == len(runs)
+            _, found = store.query(job_id=job_id, state=State.scheduled)
+            assert found == runs
+
+    a0, a1, b0 = (Run(Instance(j, {}), expected=True) for j in "aab")
+    for run in (a0, a1, b0):
+        _schedule(store, run)
+    check(a=[a0, a1], b=[b0])
+
+    # a change that leaves it expected keeps its place
+    store.update(a0, ora.now())
+    check(a=[a0, a1], b=[b0])
+
+    # starting
+    _transition(store, a0, State.waiting)
+    check(a=[a1], b=[b0])
+
+    # unscheduling the last one of a job, then scheduling another
+    store.remove(b0.run_id)
+    check(a=[a1], b=[])
+    b1 = Run(Instance("b", {}), expected=True)
+    _schedule(store, b1)
+    check(a=[a1], b=[b1])
+
+
 def test_run_store_query_no_duplicates_after_transition(tmp_path):
     """After a run leaves scheduled, query() must return it exactly once."""
     store = _make_store(tmp_path)
@@ -186,6 +220,21 @@ def test_run_store_query_no_duplicates_after_transition(tmp_path):
         _transition(store, run, state)
     result = list(store.query()[1])
     assert [r.run_id for r in result] == [run.run_id]
+
+
+def test_run_store_query_run_ids_in_memory_and_db(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    expected = Run(Instance("job", {}), expected=True)
+    _schedule(store, expected)
+    active = store.get(_make_active(store))[1]
+    finished = _persist_run(store, "job")
+    _persist_run(store, "job")
+
+    _, runs = store.query(run_ids=[expected.run_id, active.run_id, finished.run_id])
+
+    assert sorted(r.run_id for r in runs) == [expected.run_id, active.run_id, finished.run_id]
+    # in memory runs are the shared objects
+    assert all(any(r is m for r in runs) for m in (expected, active))
 
 
 def test_run_store_finished_run_not_in_memory(tmp_path):
@@ -460,6 +509,28 @@ def test_upsert_durability(tmp_path):
     assert [r.run_id for r in store.query(job_id="job")[1]] == [run.run_id], (
         "run lost after run_db upsert failure"
     )
+
+
+def test_get_briefs_ends_the_transaction_of_a_failed_write(tmp_path: Path) -> None:
+    path = tmp_path / "apsis.db"
+    SqliteDB.create(path)
+    store = RunStore(SqliteDB.open(path, timeout=0.1), lookback=None)
+    run = Run(Instance("job", {}))
+    store.add(run)
+    other = sqlite3.connect(path, isolation_level=None)
+
+    # another connection holds the write lock past the timeout
+    other.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        store.update(run, ora.now())
+    other.execute("ROLLBACK")
+    store.get_briefs([run.run_id])
+
+    ((busy, _, _),) = other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    assert not busy
+    # this write fails if apsis still reads from before the other commit
+    other.execute("UPDATE clock SET time = 1")
+    store.update(run, ora.now())
 
 
 def test_active_run_is_singleton_across_get(tmp_path):

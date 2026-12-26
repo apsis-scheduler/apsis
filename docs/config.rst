@@ -28,6 +28,12 @@ config file.
     proxy_auth:
       enabled: false
 
+    rerun:
+      job_default: not-succeeded
+      downstream:
+        window_before: 3 days   # duration
+        window_after: 7 days    # duration
+
     schedule:
       since: null               # now, or YYYY-MM-DDTHH:MM:SSZ
       max_age: null             # seconds
@@ -111,6 +117,30 @@ Enable it only when the proxy is the only thing that can reach Apsis, for
 example on a unix socket with `\--unix` that only the proxy's group can open,
 since anyone else who can connect can claim to be any user.  A localhost port
 isn't enough, since any user on the host can connect to it.
+
+
+Rerun
+-----
+
+``rerun.job_default`` is the ``rerun`` value of a job that doesn't set one, and
+must be ``always``, ``not-succeeded``, or ``never``.  It defaults to
+``not-succeeded``.  See :doc:`jobs` for what each value means.
+
+The downstream tree of a run lists the job instances, a job and its args, that
+depend on it.  When every dependency of a dependent job that could match the
+upstream instance, including any with a templated job ID, passes at least one of
+the upstream job's args straight through, which means leaving that param out of
+the condition's ``args``, Apsis finds that job's runs by those args, whenever
+they were scheduled.  Setting a ``date`` param to ``{{ date }}`` in ``args``
+doesn't count.  Otherwise, such as when one of those dependencies passes no arg
+that way, when too many runs have those args, or when the database hasn't been
+migrated, it only looks at that job's runs in a time window.
+Either way, it lists an instance's runs from the start of the window onward if it
+has any that late, and any older one still in flight.
+The window is the
+schedule times from ``rerun.downstream.window_before`` before to
+``rerun.downstream.window_after`` after that of the run asked about.  Both are
+durations, which default to three days and seven days.
 
 
 Schedule

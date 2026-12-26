@@ -1,4 +1,7 @@
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import ora
 import pytest
@@ -57,3 +60,41 @@ async def test_schedule_error_keeps_schedule_time(tmp_path):
 
     window = await apsis.run_store.query_window(WindowSpec(anchor=time))
     assert window.run_ids == [run.run_id]
+
+
+@pytest.mark.asyncio
+async def test_downstream_tree_builds_take_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    SqliteDB.create(path=tmp_path / "apsis.db")
+    apsis = Apsis(
+        config.check({}, tmp_path), InMemoryJobs([]), SqliteDB.open(tmp_path / "apsis.db")
+    )
+    # stand-ins for runs, each with an event that finishes its build
+    builds = {name: asyncio.Event() for name in "abcd"}
+    started = []
+
+    async def build(*args: Any) -> None:
+        # the run is the last arg
+        started.append(args[-1])
+        await builds[args[-1]].wait()
+
+    monkeypatch.setattr("apsis.apsis.get_tree", build)
+
+    async def settle() -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    tasks = {n: asyncio.create_task(apsis.get_downstream_tree(n)) for n in builds}
+    await settle()
+    assert started == ["a", "b"]
+
+    tasks["c"].cancel()
+    await settle()
+    builds["a"].set()
+    await settle()
+    assert started == ["a", "b", "d"]
+
+    builds["b"].set()
+    builds["d"].set()
+    await asyncio.gather(tasks["a"], tasks["b"], tasks["d"])
