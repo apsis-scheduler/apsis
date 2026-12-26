@@ -101,14 +101,14 @@ def test_rules_for_instances_that_did_not_succeed():
 def test_rules_for_instances_that_succeeded():
     nodes = [
         _node("root", "success", parents=()),
-        _node("safe", "success", rerun="always"),
-        _node("under_safe", "success", parents=("safe",), rerun="always"),
+        _node("safe", "success"),
+        _node("under_safe", "success", parents=("safe",)),
         _node("plain", "success"),
-        _node("under_plain", "success", parents=("root", "plain"), rerun="always"),
+        _node("under_plain", "success", parents=("root", "plain")),
         _node("failed_under_plain", "failure", parents=("plain",)),
         _node("busy", "running"),
-        _node("under_busy", "success", parents=("busy",), rerun="always"),
-        _node("dropped", "success", rerun="always"),
+        _node("under_busy", "success", parents=("busy",)),
+        _node("dropped", "success"),
         _node("never", "success", rerun="never"),
     ]
     not_succeeded = _left_out(nodes, "not-succeeded", ("dropped",))
@@ -119,7 +119,7 @@ def test_rules_for_everything() -> None:
     nodes = [
         _node("root", "success", parents=()),
         _node("plain", "success"),
-        _node("under_plain", "success", parents=("plain",), rerun="always"),
+        _node("under_plain", "success", parents=("plain",)),
         _node("never", "success", rerun="never"),
         _node("under_never", "success", parents=("never",)),
         # one of its parents is rerun and one isn't
@@ -153,7 +153,7 @@ def test_parent_later_in_walk_order():
 
     assert _left_out(nodes("never"), "not-succeeded") == {"a": _needs("b"), "b": LeftOut("never")}
     # a later parent on its own leaves nothing out
-    assert _left_out(nodes("always"), "not-succeeded") == {}
+    assert _left_out(nodes("not-succeeded"), "not-succeeded") == {}
 
     chain = [
         _node("root", "failure", parents=()),
