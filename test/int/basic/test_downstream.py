@@ -76,10 +76,10 @@ def test_failed_chain():
             "rerun": "not-succeeded",
             "parents": [{"job_id": "fetch", "args": args}],
             "waits_on": [],
-            "choices": {"not-succeeded": included, "always": included, "everything": included},
+            "choices": {"not-succeeded": included, "everything": included},
         }
         assert [n["job_id"] for n in tree["instances"]] == ["load", "report"]
-        assert tree["counts"] == {"not-succeeded": 2, "always": 2, "everything": 2}
+        assert tree["counts"] == {"not-succeeded": 2, "everything": 2}
 
         with pytest.raises(APIError) as exc:
             svc.client.get_run_downstream("r999")

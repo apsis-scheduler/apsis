@@ -359,7 +359,7 @@ class RunBrief:
 
 
 # runs of one instance mostly have the same conditions
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=32768)
 def _parse_dependencies(
     conds_json: str,
 ) -> tuple[frozenset[Instance], tuple[tuple[Instance, object], ...]]:
@@ -814,7 +814,7 @@ class RunStore:
     def get_unmet(
         self, dependencies: Iterable[tuple[Instance, frozenset[State]]], *, busy: Set[State]
     ) -> set[tuple[Instance, frozenset[State]]]:
-        """Returns the instance and states pairs with runs, none in one of the states or `busy`."""
+        """Returns the instance and states pairs with no run in one of the states or `busy`."""
         dependencies = list(dependencies)
         unmet = self.__run_db.query_unmet(dependencies, busy=busy)
         job_ids = {i.job_id for i, _ in unmet}

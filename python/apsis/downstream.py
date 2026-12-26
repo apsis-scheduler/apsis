@@ -31,7 +31,7 @@ from .scheduler import get_horizon
 from .states import State
 
 # ways to rerun downstream instances
-CHOICES = ("not-succeeded", "always", "everything")
+CHOICES = ("not-succeeded", "everything")
 # a run in one of these keeps its instance from being rerun with downstream runs
 # schedule never awaits while a run is new, so a new run seen here is never going to run
 BUSY_STATES = UNFINISHED_STATES - {State.new}
@@ -66,7 +66,7 @@ class Node:
     rerun: str | None
     # parents in the tree, starting with the tree parent
     parents: list[Instance] = field(default_factory=list)
-    # upstreams outside the tree whose runs all finished without meeting it
+    # upstreams outside the tree with no run that meets it or is unfinished
     waits_on: list[Instance] = field(default_factory=list)
 
     @property
@@ -134,9 +134,7 @@ def get_left_out(nodes: Sequence[Node], choice: str) -> dict[Instance, LeftOut]:
             return "in-flight"
         if node.rerun == "never":
             return "never"
-        if node.state == State.success and (
-            choice == "not-succeeded" or (choice == "always" and node.rerun != "always")
-        ):
+        if node.state == State.success and choice == "not-succeeded":
             return "succeeded"
         if node.inst not in ordered or node.inst in above:
             return "cycle"

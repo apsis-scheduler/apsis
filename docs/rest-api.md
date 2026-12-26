@@ -54,13 +54,12 @@ response = {
       ...INSTANCE,
       "choices": {
         "not-succeeded": CHOICE,
-        "always": CHOICE,
         "everything": CHOICE
       }
     },
     ...
   ],
-  "counts": {"not-succeeded": 1, "always": 1, "everything": 1}
+  "counts": {"not-succeeded": 1, "everything": 1}
 }
 ```
 
@@ -88,8 +87,9 @@ Each INSTANCE is:
   after its runs were created.
 - `run_ids` are the instance's runs, oldest first.
 - `waits_on` lists the instances outside the tree that the run `run_id` depends
-  on and that have runs, all finished or left in the `new` state and none in a
-  state the dependency accepts.
+  on and that have no run in a state the dependency accepts and none that is
+  scheduled, waiting, starting, running or stopping, including those with no
+  runs at all.
 - `run_id` is the run that decides the instance, which is the newest run that
   is scheduled, waiting, starting, running or stopping, else the newest run,
   passing over runs left in the `new` state and runs the scheduler has only
@@ -112,8 +112,7 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 
 - `in-flight`: the run `run_id` isn't finished
 - `never`: the job's `rerun` value is `never`
-- `succeeded`: the instance succeeded, and the choice is `not-succeeded`, or is
-  `always` and the job's `rerun` value isn't `always`
+- `succeeded`: the instance succeeded, and the choice is `not-succeeded`
 - `cycle`: the instance is in a dependency cycle, which may go through `root`,
   or under one in the tree
 - `needs-parent`: `parent` isn't being rerun

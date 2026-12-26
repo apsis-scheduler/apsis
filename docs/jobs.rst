@@ -218,7 +218,6 @@ it and says for each `CHOICE` whether a rerun would include them.
 `CHOICE` says which instances downstream of RUN-ID are rerun.
 
 - `not-succeeded`: those that didn't succeed
-- `always`: those, and the succeeded ones of jobs with `rerun: always`
 - `everything`: those that didn't succeed and those that did
 
 An instance succeeded if its newest run did, so an older success doesn't count,
