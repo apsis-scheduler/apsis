@@ -15,6 +15,22 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
       | Rerun this run
     div.warning(v-if="tree && tree.root.rerun === 'never'")
       | This job is marked never to be rerun in bulk. Rerunning this one run is still allowed.
+    fieldset.this-run(v-if="offered.env || offered.command" :disabled="!rerunRoot")
+      template(v-if="offered.env")
+        div.field-name
+          label(for="rerun-env") Env
+          //- outside the label, so that a click on it doesn't focus the field
+          span.tooltip.info(tabindex="0" role="img" :aria-label="envInfo")
+            | ⓘ
+            span.tooltiptext {{ envInfo }}
+        input#rerun-env.env(type="text" v-model="edits.env" spellcheck="false")
+      template(v-if="offered.command")
+        div.field-name
+          label(for="rerun-command") Command
+          span.tooltip.info(tabindex="0" role="img" :aria-label="COMMAND_INFO")
+            | ⓘ
+            span.tooltiptext {{ COMMAND_INFO }}
+        textarea#rerun-command.command(v-model="edits.command" rows="3" spellcheck="false")
 
     div.muted.status(v-if="tree === null") Reading dependents...
     div.error-message(v-else-if="tree === undefined")
@@ -66,6 +82,13 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
                 div.muted.to-rerun(v-if="!open && tickedBelow[row.key]")
                   | {{ tickedBelow[row.key] }} to rerun
 
+  div.changes(v-if="!isEmpty(changes)")
+    div(v-for="(value, key) in changes" :key="key")
+      | {{ key }} will change from
+      div.code.value {{ offered[key].current }}
+      | to
+      div.code.value {{ value }}
+
   div.footer
     div.error-message(v-if="error" role="alert")
       BatchMessage(:message="error")
@@ -77,7 +100,7 @@ div.rerun-panel(role="dialog" aria-labelledby="rerun-panel-title" tabindex="-1")
 </template>
 
 <script>
-import { isEmpty } from 'lodash'
+import { isEmpty, mapValues, pickBy, trimEnd } from 'lodash'
 
 import * as api from '@/api'
 import BatchMessage from '@/components/BatchMessage'
@@ -106,6 +129,9 @@ const CHOICES = [
     info: 'Reruns every dependent, including ones that succeeded. Jobs set to rerun: never are left out.',
   },
 ]
+
+const COMMAND_INFO =
+  'Runs this command for this one rerun. Its dependents and later runs keep the job\'s command.'
 
 /**
  * Returns the message of an API error reply.
@@ -160,6 +186,7 @@ export default {
   data() {
     return {
       CHOICES,
+      COMMAND_INFO,
       // null until read, undefined if the read failed
       tree: null,
       // the user's tick on rerun this run, which counts while the box is unlocked
@@ -168,6 +195,10 @@ export default {
       choice: CHOICES[0].value,
       // keys of the instances the user unticked
       unticked: [],
+      // what the user may change for this run, empty until read
+      offered: {},
+      // the text of each offered field as edited
+      edits: {},
       sending: false,
       error: null,
     }
@@ -186,6 +217,11 @@ export default {
       set(ticked) {
         this.rootTicked = ticked
       },
+    },
+
+    envInfo() {
+      return 'Runs this run from another env. Its dependents keep their own. ' +
+        `The name must match ${this.offered.env.pattern}.`
     },
 
     instances() {
@@ -245,6 +281,15 @@ export default {
       return this.downstreamCount + (this.rerunRoot ? 1 : 0)
     },
 
+    // the edited fields that differ, which are what gets sent
+    changes() {
+      if (!this.rerunRoot)
+        return {}
+      // newlines at the end show no line, so they don't count
+      return pickBy(this.edits, (value, key) =>
+        trimEnd(value, '\n') !== trimEnd(this.offered[key].current, '\n'))
+    },
+
     summary() {
       const parts = []
       if (this.rerunRoot)
@@ -256,6 +301,8 @@ export default {
   },
 
   methods: {
+    isEmpty,
+
     /**
      * Returns the label of a row's checkbox.
      *
@@ -301,7 +348,8 @@ export default {
      */
     onKeydown(event) {
       // a tree's filter box clears itself on escape
-      const inField = event.target.matches('.tree .controls input')
+      // and escape in a field of this run must not drop what was typed
+      const inField = event.target.matches('.tree .controls input, .this-run input, .this-run textarea')
       if (event.key === 'Escape' && !inField && !this.sending)
         this.close()
     },
@@ -348,7 +396,9 @@ export default {
           include: getInclude(this.instances, this.ticked),
           rerun_root: this.rerunRoot,
         })
-      // with no dependents asked for this is a plain rerun, which has no body
+      if (!isEmpty(this.changes))
+        body.changes = this.changes
+      // with no dependents asked for and nothing changed this is a plain rerun, which has no body
       if (!isEmpty(body)) {
         options.headers = {'Content-Type': 'application/json'}
         options.body = JSON.stringify(body)
@@ -394,6 +444,11 @@ export default {
     this.abort = new AbortController()
     const { run_id } = this.run
     this.read(api.getDownstreamUrl(run_id)).then(tree => { this.tree = Object.freeze(tree) })
+    // the block just stays out if this fails
+    this.read(api.getRerunChangesUrl(run_id)).then((offered = {}) => {
+      this.offered = offered
+      this.edits = mapValues(offered, 'current')
+    })
   },
 
   mounted() {
@@ -491,15 +546,77 @@ fieldset {
 
   .info {
     margin-right: 3ch;
-
-    &:focus .tooltiptext {
-      visibility: visible;
-    }
   }
 
   // keeps the hidden hover from scrolling the panel sideways
   .tooltiptext {
     width: 18ch;
+  }
+}
+
+.info:focus .tooltiptext {
+  visibility: visible;
+}
+
+// else it wraps at every word, and wider would not fit a narrow screen
+.tooltiptext {
+  width: 24ch;
+  overflow-wrap: anywhere;
+}
+
+.this-run {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 1ch;
+  margin-top: 4px;
+  // lines up with the text of rerun this run, past its checkbox
+  padding-left: calc(20px + 1ch);
+
+  // as tall as an input, so that it sits level with the first line of its field
+  .field-name {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 1ch;
+    height: 28px;
+  }
+
+  input, textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 28px;
+    font-family: $base-code-font-family;
+    font-size: 90%;
+  }
+
+  input:disabled, textarea:disabled {
+    color: $global-light-color;
+  }
+
+  textarea {
+    color: $global-color;
+    resize: vertical;
+    border-color: $global-frame-color;
+    // puts the first line and its start where an input has them
+    padding: 3px 10px;
+    line-height: 20px;
+  }
+}
+
+// long commands scroll here, so that the footer stays in view
+.changes {
+  max-height: 30vh;
+  overflow: auto;
+  padding: 8px 24px;
+  border-top: 1px solid $global-frame-color;
+
+  .value {
+    min-height: 1.2em;
+    padding-left: 2ch;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 }
 
