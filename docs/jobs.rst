@@ -202,7 +202,6 @@ The `rerun` key says how runs of the job may be rerun in bulk.
 
 It takes one of these values.
 
-- `always`: a run may be rerun even if it succeeded
 - `not-succeeded`: a run may be rerun only if it didn't succeed, unless the
   choice below is `everything`
 - `never`: a run may not be rerun in bulk
