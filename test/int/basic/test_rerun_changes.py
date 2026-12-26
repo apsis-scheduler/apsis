@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import time
 
 import httpx
 import pytest
@@ -138,18 +139,21 @@ def test_downstream_keeps_command(tmp_path: Path) -> None:
     word = _word(tmp_path, "old")
     jobs = [
         _job("build", program=_argv(word)),
-        _job("child", "build", program=_argv(word), rerun="always"),
+        _job("child", "build", program=_argv(word)),
     ]
     with _alice(jobs, _cfg(tmp_path)) as (svc, client), svc.agent():
         old, child = _schedule(client, "build"), _schedule(client, "child")
         svc.wait_run(old)
         svc.wait_run(child)
 
-        body = {"changes": {"env": "new"}, "downstream": "always"}
+        body = {"changes": {"env": "new"}, "downstream": "everything"}
         res = client.post(f"/api/v1/runs/{old}/rerun", json=body)
 
         assert res.status_code == 200, res.text
-        new, new_child = res.json()["rerun_batch"]["run_ids"]
+        url = f"/api/v1/rerun_batches/{res.json()['rerun_batch']['id']}"
+        while (batch := client.get(url).json())["creating"]:
+            time.sleep(0.05)
+        new, new_child = (r["run_id"] for r in batch["runs"])
         assert svc.wait_run(new)["state"] == "success"
         assert _output(client, new) == "new\n"
         run = svc.wait_run(new_child)
@@ -293,7 +297,7 @@ def test_refused(tmp_path: Path) -> None:
             assert message in res.json()["error"], (job_id, body)
 
         changes = {"changes": {"env": "new"}}
-        for body in (changes, changes | {"downstream": "always"}):
+        for body in (changes, changes | {"downstream": "everything"}):
             refused(body, 403, "not allowed", headers={"X-Remote-User": "bob"})
         for body in ({"command": "x"}, {"command": "x", "env": "new"}):
             refused({"changes": body}, 400, "changing the command isn't configured")
@@ -307,7 +311,7 @@ def test_refused(tmp_path: Path) -> None:
         refused({"changes": {}}, 400, "missing key: env")
         refused({"changes": {"env": "new", "argv": ["x"]}}, 400, "unexpected keys: argv")
         refused(changes | {"command": "x"}, 400, "unexpected keys: command")
-        for body in (changes, changes | {"downstream": "always"}):
+        for body in (changes, changes | {"downstream": "everything"}):
             refused(body | {"rerun_root": False}, 400, "unless rerun_root is true")
         for job_id in ("shell", "longer", "prefixed", "nested"):
             refused(changes, 400, "doesn't start with", job_id)

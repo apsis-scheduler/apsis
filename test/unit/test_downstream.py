@@ -95,8 +95,7 @@ def test_rules_for_instances_that_did_not_succeed():
         "after_after_never": _needs("after_never"),
     }
     # the root is rerun even if named in the exclusions
-    for choice in ("not-succeeded", "always"):
-        assert _left_out(nodes, choice, ("root", "dropped")) == expected
+    assert _left_out(nodes, "not-succeeded", ("root", "dropped")) == expected
 
 
 def test_rules_for_instances_that_succeeded():
@@ -113,17 +112,7 @@ def test_rules_for_instances_that_succeeded():
         _node("never", "success", rerun="never"),
     ]
     not_succeeded = _left_out(nodes, "not-succeeded", ("dropped",))
-    always = _left_out(nodes, "always", ("dropped",))
-    assert always == {
-        "plain": LeftOut("succeeded"),
-        "under_plain": _needs("plain"),
-        "busy": LeftOut("in-flight"),
-        "under_busy": _needs("busy"),
-        "dropped": LeftOut("excluded"),
-        "never": LeftOut("never"),
-    }
     assert set(not_succeeded) == {n.inst.job_id for n in nodes[1:]} - {"failed_under_plain"}
-    assert set(always) <= set(not_succeeded)
 
 
 def test_rules_for_everything() -> None:
@@ -133,6 +122,8 @@ def test_rules_for_everything() -> None:
         _node("under_plain", "success", parents=("plain",), rerun="always"),
         _node("never", "success", rerun="never"),
         _node("under_never", "success", parents=("never",)),
+        # one of its parents is rerun and one isn't
+        _node("under_two", "success", parents=("plain", "never")),
         # only a succeeded instance needs a parent that succeeded
         _node("failed_under_never", "failure", parents=("never",)),
         _node("busy", "running"),
@@ -144,6 +135,7 @@ def test_rules_for_everything() -> None:
     assert _left_out(nodes, "everything") == {
         "never": LeftOut("never"),
         "under_never": _needs("never"),
+        "under_two": _needs("never"),
         "busy": LeftOut("in-flight"),
         "under_busy": _needs("busy"),
         "ping": LeftOut("cycle"),
@@ -249,20 +241,21 @@ def test_print_downstream() -> None:
     for i, node in enumerate(nodes):
         node.runs[0].run_id = f"r{i}"
     nodes[2].runs[0].meta["state_reason"] = "timeout"
+    nodes[0].waits_on = [_inst("feed")]
+    # two instances of one job are one job name
+    nodes[2].waits_on = [_inst("feed", date="a"), _inst("feed", date="b"), _inst("prices")]
     con = rich.console.Console(theme=THEME, width=200, force_terminal=False)
 
     with con.capture() as capture:
         print_downstream(Tree(nodes).to_jso(), "not-succeeded", con)
 
     assert capture.get().splitlines() == [
-        "[X] r0 root() failure  also depends on back()",
-        "  [X] r1 never() failure  left out, rerun: never",
-        "    [!] r2 under() error: timeout  left out, needs never(), which isn't being rerun"
-        "  also depends on root()",
-        "  [+] r3 done() success  left out, succeeded",
-        "  [»] r4 back() running  left out, in flight",
-        "0 of 4 downstream instances would be rerun with not-succeeded, 0 with always,"
-        " 1 with everything",
+        "[X] r0 root() failure  waits on feed outside this rerun",
+        "  [X] r1 never() failure  never rerun in bulk",
+        "    [!] r2 under() error: timeout  needs never  waits on 2 jobs outside this rerun",
+        "  [+] r3 done() success",
+        "  [»] r4 back() running",
+        "0 of 4 dependents would be rerun with not-succeeded, 1 with everything",
     ]
 
 
@@ -421,19 +414,16 @@ async def test_tree_runs_in_schedule_window(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_print_every_parent_of_the_root(tmp_path: Path) -> None:
+async def test_tree_lists_every_parent_of_the_root(tmp_path: Path) -> None:
     deps = {"root": ("left", "right"), "left": "root", "right": "root"}
     store = Store(tmp_path / "apsis.db", deps)
     root = store.add("root")
     store.add("left")
     store.add("right")
-    con = rich.console.Console(theme=THEME, force_terminal=False)
 
-    with con.capture() as capture:
-        print_downstream((await store.tree(root)).to_jso(), "always", con)
+    jso = (await store.tree(root)).to_jso()
 
-    first = capture.get().splitlines()[0]
-    assert first.endswith("  also depends on left(date=today), right(date=today)")
+    assert [p["job_id"] for p in jso["root"]["parents"]] == ["left", "right"]
 
 
 @pytest.mark.asyncio
@@ -454,7 +444,8 @@ async def test_tree_lists_unmet_upstreams_outside_it(tmp_path: Path) -> None:
 
     args = {"date": "today"}
     assert jso["root"]["waits_on"] == [{"job_id": "gate", "args": args}]
-    assert [n["waits_on"] for n in jso["instances"]] == [[{"job_id": "blocked", "args": args}]]
+    waits_on = [{"job_id": j, "args": args} for j in ("absent", "blocked")]
+    assert [n["waits_on"] for n in jso["instances"]] == [waits_on]
 
 
 @pytest.mark.asyncio
@@ -628,7 +619,7 @@ async def test_tree_yields_to_the_event_loop(
 
 
 @pytest.mark.parametrize(
-    "runs, state, not_succeeded, always",
+    "runs, state, not_succeeded, everything",
     [
         # state, days after the root, and whether held in memory only
         ([("scheduled", 0, True)], "scheduled", "in-flight", "in-flight"),
@@ -646,20 +637,21 @@ async def test_tree_judges_an_instance_with_a_scheduled_run(
     runs: list[tuple[str, int, bool]],
     state: str,
     not_succeeded: str | None,
-    always: str | None,
+    everything: str | None,
 ) -> None:
     store = Store(tmp_path / "apsis.db", {"root": (), "b": "root", "c": "b"})
     root = store.add("root")
     added = [(store.add("b", state=s, after=d * 86400, expected=e), d) for s, d, e in runs]
     store.add("c", state="error")
 
-    tree = await store.tree(root, {"rerun": {"job_default": "always"}})
+    tree = await store.tree(root)
 
     assert [n.inst.job_id for n in tree.nodes] == ["root", "b", "c"]
     b = tree.nodes[1]
     assert [r.run_id for r in b.runs] == [r.run_id for r, days in added if days == 0]
     assert b.state == State[state]
-    for choice, reason in zip(("not-succeeded", "always"), (not_succeeded, always), strict=True):
+    choices = ("not-succeeded", "everything")
+    for choice, reason in zip(choices, (not_succeeded, everything), strict=True):
         expected = {} if reason is None else {b.inst: LeftOut(reason)}
         assert get_left_out(tree.nodes, choice) == expected
 

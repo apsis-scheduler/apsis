@@ -359,7 +359,7 @@ class RunBrief:
 
 
 # runs of one instance mostly have the same conditions
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=32768)
 def _parse_dependencies(
     conds_json: str,
 ) -> tuple[frozenset[Instance], tuple[tuple[Instance, object], ...]]:
@@ -548,8 +548,8 @@ class RunStore:
 
         # Persist the changes, but not for expected runs.
         if not run.expected:
-            self.__run_db.upsert(run)
-            self.__summary_db.upsert(run)
+            # the run and its summary are saved together or not at all
+            self.__run_db.upsert(run, summary_db=self.__summary_db)
             # run is only in expected dict when it was a regularly scheduled run in the in the "scheduled" state
             self.__pop_expected(run.run_id)
 
@@ -817,7 +817,7 @@ class RunStore:
     def get_unmet(
         self, dependencies: Iterable[tuple[Instance, frozenset[State]]], *, busy: Set[State]
     ) -> set[tuple[Instance, frozenset[State]]]:
-        """Returns the instance and states pairs with runs, none in one of the states or `busy`."""
+        """Returns the instance and states pairs with no run in one of the states or `busy`."""
         dependencies = list(dependencies)
         unmet = self.__run_db.query_unmet(dependencies, busy=busy)
         job_ids = {i.job_id for i, _ in unmet}
@@ -917,18 +917,17 @@ class RunStore:
 
         yield from self.__summary_db.query(min_timestamp=self.__min_timestamp())
 
-    def batch_summaries(self) -> Iterator[list[str]]:
-        """Yields pages of summary messages of rerun batch runs in the lookback window."""
-        # expected runs are never in a batch
-        return self.__summary_db.query(min_timestamp=self.__min_timestamp(), rerun_batches=True)
-
     def batch_start_summaries(self, before: int, limit: int) -> list[str]:
         """Returns summary messages of the first runs of rerun batches, with no lookback."""
         return self.__summary_db.query_batch_starts(before, limit)
 
-    def count_states(self, run_ids: list[str]) -> dict[str, int]:
-        """Returns the number of the runs of `run_ids` in each state."""
-        return self.__run_db.count_states(run_ids)
+    def batch_run_ids(self, batch_id: str, since: Time | None = None) -> list[str]:
+        """Returns a rerun batch's run IDs changed at or after `since`, by number, with no lookback."""
+        return self.__summary_db.query_batch_run_ids(batch_id, since)
+
+    def batch_states(self, batch_id: str) -> list[str]:
+        """Returns the state of each run of a rerun batch, with no lookback."""
+        return self.__summary_db.query_batch_states(batch_id)
 
     def expected_summaries(self, job_ids: frozenset[str]) -> list[str]:
         """

@@ -51,6 +51,9 @@ function run(run_id, job_id, state, pinned = []) {
   return {run_id, job_id, args: {date: '2026-12-05'}, state, times: {}, pinned}
 }
 
+// a time with a plus, which a url must keep
+const AS_OF = '2026-12-22T18:13:00+00:00'
+
 function batch(runs, fields) {
   return ok({
     id: 'b41',
@@ -59,8 +62,12 @@ function batch(runs, fields) {
     run_id: 'r100',
     ...ROOT,
     choice: 'not-succeeded',
+    planned: runs.length,
+    creating: false,
+    changed: [],
     runs,
     counts: countBy(runs, 'state'),
+    as_of: AS_OF,
     ...fields,
   })
 }
@@ -101,10 +108,11 @@ const text = el => el.textContent.replace(/\s+/g, ' ').trim()
 const find = selector => vm.$el.querySelector(selector)
 const all = selector => Array.from(vm.$el.querySelectorAll(selector))
 const states = () => all('li .state .name').map(text)
-const leftAlone = () => find('.left-alone') && text(find('.left-alone'))
+const line = selector => find(selector) && text(find(selector))
 const urls = () => fetches.map(f => f.url)
 const errors = () => store.state.errors.errors.map(e => e.message)
 const batchUrl = id => 'http://localhost/api/v1/rerun_batches/' + id
+const sinceUrl = (id, as_of = AS_OF) => batchUrl(id) + '?since=' + encodeURIComponent(as_of)
 
 async function click(selector, label) {
   all(selector).find(b => text(b) === label).click()
@@ -145,19 +153,19 @@ describe('rerun batch page', () => {
     expect(find('.subhead a').getAttribute('href')).toBe('/runs/r100')
     expect(all('.counts > span').map(text)).toEqual(['2 success', '1 failure', '1 skipped'])
     expect(find('.cancel')).toBe(null)
-    const row = li => [parseInt(li.style.paddingLeft) / 24, ...Array.from(li.querySelector('.run-row').children, text)]
+    const row = li => [parseInt(li.querySelector('.indent').style.width) / 24, ...Array.from(li.querySelector('.run-row').children, text)]
     expect(all('li').map(row)).toEqual([
       [0, 'r101', 'prices/load(date=2026-12-05)', 'success'],
       [0, 'r102', 'options/build(date=2026-12-05)', 'failure'],
       [1, 'r103', 'options/process(date=2026-12-05)', 'skipped'],
-      [2, 'r104', 'options/report(date=2026-12-05)also waits on r99, r101', 'success'],
+      [2, 'r104', 'options/report(date=2026-12-05)', 'success'],
     ])
     expect(find('li a').getAttribute('href')).toBe('/runs/r101')
   })
 
-  test('says it reran failed dependents and ones marked always and leaves out an unknown user', async () => {
+  test('says it reran dependents for a choice it has no words for and leaves out an unknown user', async () => {
     await respond(batch(FINISHED, {choice: 'always', user: null}))
-    expect(header()).toBe('reran failed dependents and ones marked always of r100, started 2026-12-22 18:12:00')
+    expect(header()).toBe('reran dependents of r100, started 2026-12-22 18:12:00')
   })
 
   test('reads again every few seconds until every run has finished', async () => {
@@ -170,7 +178,7 @@ describe('rerun batch page', () => {
     await advance(2999)
     expect(urls()).toEqual([])
     await advance(1)
-    expect(urls()).toEqual([batchUrl('b41')])
+    expect(urls()).toEqual([sinceUrl('b41')])
     await respond(batch(FINISHED))
     expect(states()).toEqual(['success', 'skipped'])
 
@@ -183,7 +191,7 @@ describe('rerun batch page', () => {
     const tree = find('.tree').__vue__
     const rows = tree.rows
     await advance(3000)
-    await respond(batch(WAITING))
+    await respond(batch([], {counts: countBy(WAITING, 'state'), planned: 2, as_of: 'later'}))
     expect(tree.rows).toBe(rows)
 
     // only a field the page does not count by differs
@@ -199,16 +207,16 @@ describe('rerun batch page', () => {
     await respond(batch(WAITING))
     await advance(3000)
     await respond(failed(500))
-    expect(errors()).toEqual([`fetch ${batchUrl('b41')} 502 boom`, `fetch ${batchUrl('b41')} 500 boom`])
+    expect(errors()).toEqual([`fetch ${batchUrl('b41')} 502 boom`, `fetch ${sinceUrl('b41')} 500 boom`])
     expect(states()).toEqual(['running', 'waiting'])
 
     await advance(3000)
     fetches.shift().reject(new Error('offline'))
     await flush()
-    expect(errors()[2]).toBe(`fetch ${batchUrl('b41')} Error: offline`)
+    expect(errors()[2]).toBe(`fetch ${sinceUrl('b41')} Error: offline`)
 
     await advance(3000)
-    expect(urls()).toEqual([batchUrl('b41')])
+    expect(urls()).toEqual([sinceUrl('b41')])
   })
 
   test('stops reading once the page is left', async () => {
@@ -244,7 +252,7 @@ describe('rerun batch page', () => {
     await respond(ok({run_ids: ['r101', 'r102']}))
     // reads again without waiting, and the timer of the last read is dropped
     await advance(3000)
-    expect(urls()).toEqual([batchUrl('b41')])
+    expect(urls()).toEqual([sinceUrl('b41')])
     await respond(batch(runs.map(r => ({...r, state: 'skipped'}))))
 
     expect(text(find('.skipped'))).toBe('Skipped 2 runs.')
@@ -413,32 +421,17 @@ describe('rerun batch page', () => {
     expect(urls()).toEqual([START_URL])
   })
 
-  for (const [count, query, line] of [
-    [0, '', null],
-    [1, '?changed=1', '1 instance was left alone since it changed.'],
-    [3, '?changed=3', '3 instances were left alone since they changed.'],
-  ])
-    test(`sending from the panel goes to the page of the new batch, with ${count} changed`, async () => {
-      await respond(batch(FINISHED))
-      await openPanel('success')
-      find('.submit').click()
-      await flush()
-      const changed = Array(count).fill(ROOT)
-      await respond(ok({show_run_id: 'r201', rerun_batch: {id: 'b42', run_ids: ['r201'], changed}}))
+  test('sending from the panel goes to the page of the new batch', async () => {
+    await respond(batch(FINISHED))
+    await openPanel('success')
+    find('.submit').click()
+    await flush()
+    await respond(ok({show_run_id: 'r201', rerun_batch: {id: 'b42', planned: 2, creating: true}}))
 
-      expect(router.currentRoute.fullPath).toBe('/batches/b42' + query)
-      expect(find('.rerun-panel')).toBe(null)
-      // api urls keep the query of the page
-      expect(urls()).toEqual([batchUrl('b42') + query])
-      await respond(batch(WAITING, {id: 'b42'}))
-      expect(text(find('.title'))).toBe('Rerun batch b42')
-      expect(states()).toEqual(['running', 'waiting'])
-      expect(leftAlone()).toBe(line)
-
-      await go('/batches/b43')
-      await respond(batch(WAITING, {id: 'b43'}))
-      expect(leftAlone()).toBe(null)
-    })
+    expect(router.currentRoute.fullPath).toBe('/batches/b42')
+    expect(find('.rerun-panel')).toBe(null)
+    expect(urls()).toEqual([batchUrl('b42')])
+  })
 
   test('moving to another batch drops what was shown and the replies in flight', async () => {
     await respond(batch(WAITING))
@@ -486,6 +479,90 @@ describe('rerun batch page', () => {
     expect(find('.rerun-panel')).toBe(null)
     await click('.rerun-failed', 'Rerun failed')
     expect(urls()).toEqual([START_URL])
+  })
+
+  test('a later read brings the runs that changed, which merge in by run id', async () => {
+    await respond(batch(WAITING))
+    await advance(3000)
+    const added = run('r103', 'options/report', 'waiting', ['r102'])
+    const changed = {...WAITING[0], state: 'success'}
+    await respond(batch([changed, added], {counts: {success: 1, waiting: 2}, as_of: 'later'}))
+
+    expect(all('li a.run-link').map(text)).toEqual(['r101', 'r102', 'r103'])
+    expect(states()).toEqual(['success', 'waiting', 'waiting'])
+    expect(all('.counts > span').map(text)).toEqual(['2 waiting', '1 success'])
+    await advance(3000)
+    expect(urls()).toEqual([sinceUrl('b41', 'later')])
+  })
+
+  test('a late reply to an older read does not bring back older states', async () => {
+    await respond(batch(WAITING))
+    await advance(3000)
+    const older = fetches.shift()
+    await click('.cancel', 'Cancel')
+    await click('.modal button', 'OK')
+    await respond(ok({run_ids: ['r102']}))
+    await respond(batch(FINISHED))
+    older.resolve(batch(WAITING))
+    await flush()
+
+    expect(states()).toEqual(['success', 'skipped'])
+    await advance(10000)
+    expect(urls()).toEqual([])
+  })
+
+  test('says how many runs exist while the batch is being created, and reads until it is', async () => {
+    const first = {...FINISHED[0], state: 'failure'}
+    // a retry is another run of the same planned instance
+    const retry = run('r103', 'prices/load', 'success')
+    await respond(batch([first, retry], {planned: 2, creating: true, changed: undefined}))
+    expect(line('.creating')).toBe('Creating runs, 1 of 2 so far.')
+    expect(header()).toContain('rerunning failed dependents of r100')
+    // the server refuses a cancel until the batch is created
+    expect([find('.cancel'), find('.rerun-failed')]).toEqual([null, null])
+
+    await advance(3000)
+    await respond(batch([WAITING[1]], {planned: 2, counts: {waiting: 2}}))
+    expect(line('.creating')).toBe(null)
+    expect(find('.cancel')).not.toBe(null)
+
+    await advance(3000)
+    await respond(batch(FINISHED))
+    expect(states()).toEqual(['success', 'skipped', 'success'])
+    await advance(10000)
+    expect(urls()).toEqual([])
+  })
+
+  test('says how many dependents were left alone, naming their jobs on hover', async () => {
+    const lines = () => all('.left-alone .tooltiptext > div').map(text)
+    // a batch from an older server has no planned or changed
+    await respond(batch(FINISHED, {planned: undefined, changed: undefined}))
+    expect(['.creating', '.interrupted', '.left-alone'].map(find)).toEqual([null, null, null])
+
+    await go('/batches/b42')
+    await respond(batch(FINISHED, {id: 'b42', changed: [ROOT]}))
+    expect(text(find('.left-alone .job-names > div'))).toBe('1 dependent was left alone since it changed.')
+    expect(lines()).toEqual(['prices/fetch'])
+
+    // ten jobs, the first with two instances
+    const jobs = Array.from({length: 10}, (_, i) => 'prices/feed_' + i)
+    const changed = [{job_id: jobs[0], args: {}}, ...jobs.map(job_id => ({job_id, args: ROOT.args}))]
+    await go('/batches/b43')
+    await respond(batch(FINISHED, {id: 'b43', changed}))
+    const summary = '11 dependents were left alone since they changed.'
+    const shown = [...jobs.slice(0, 8), 'and 2 more']
+    expect(text(find('.left-alone .job-names > div'))).toBe(summary)
+    expect(lines()).toEqual(shown)
+    expect(find('.left-alone .job-names').getAttribute('aria-label')).toBe(summary + ', ' + shown.join(', '))
+  })
+
+  test('says Apsis stopped while creating a batch that was cut off', async () => {
+    const runs = [...FINISHED, run('r103', 'prices/load', 'success')]
+    await respond(batch(runs, {planned: 5, changed: undefined, interrupted: true}))
+    expect(line('.interrupted'))
+      .toBe('Apsis stopped while creating this batch. 2 of 5 planned runs exist.')
+    await advance(10000)
+    expect(urls()).toEqual([])
   })
 
   test('a batch gone after it loaded is not found and not read again', async () => {

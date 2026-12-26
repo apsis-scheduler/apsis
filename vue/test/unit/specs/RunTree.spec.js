@@ -19,12 +19,12 @@ const ROWS = [
   row('e', 'missing', 'prices/export'),
 ]
 
-function mount(rows) {
+function mount(rows, size) {
   return new Vue({
     data: {rows},
     render(h) {
       return h(RunTree, {
-        props: {rows: this.rows},
+        props: {rows: this.rows, size},
         scopedSlots: {row: ({ row }) => h('span', {class: 'key'}, row.key)},
       })
     },
@@ -41,7 +41,7 @@ async function refresh(vm) {
 function shown(vm) {
   return Array.from(vm.$el.querySelectorAll('li'), li => [
     li.querySelector('.key').textContent,
-    parseInt(li.style.paddingLeft) / 24,
+    parseInt(li.querySelector('.indent').style.width) / 24,
     li.querySelector('.below').textContent.trim(),
   ])
 }
@@ -100,6 +100,9 @@ describe('RunTree', () => {
     expect(keys(vm).length).toBe(51)
     await click(vm, 'Collapse All')
     expect(keys(vm)).toEqual(['a'])
+
+    // few rows so far of many to come
+    expect(shown(mount(ROWS, 51))).toEqual([['a', 0, '3 below'], ['e', 0, '']])
   })
 
   test('expand all shows the first rows at once and the rest after', async () => {
