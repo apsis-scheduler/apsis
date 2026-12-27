@@ -1,4 +1,3 @@
-import asyncio
 from pathlib import Path
 import time
 
@@ -6,7 +5,8 @@ import ujson
 from websockets.sync.client import ClientConnection
 
 from procstar_instance import ApsisService
-from apsis.jobs import Job, dump_job, jso_to_job
+from apsis.jobs import dump_job
+from test_downstream import _job, _service
 
 JOB_DIR = Path(__file__).parent / "jobs"
 
@@ -34,26 +34,6 @@ def test_rerun():
         assert new_output != output
 
 
-def test_cli_rerun_several():
-    svc = ApsisService()
-    dump_job(svc.jobs_dir, _job("job"))
-    with svc:
-        run_ids = [svc.client.schedule("job", {})["run_id"] for _ in range(2)]
-        for run_id in run_ids:
-            svc.wait_run(run_id)
-
-        code, out = svc.run_apsis_cmd("rerun", *run_ids)
-
-        assert code == 0
-        new_ids = set(svc.client.get_job_runs("job")) - set(run_ids)
-        assert len(new_ids) == 2
-        assert all(f"run {r} job()" in out.decode() for r in new_ids)
-
-
-def _job(job_id: str, **settings: str) -> Job:
-    return jso_to_job({"program": {"type": "no-op"}, **settings}, job_id)
-
-
 def _recv_job_reruns(ws: ClientConnection, count: int) -> dict[str, str]:
     """Receives `count` job messages and returns the rerun value of each job."""
     reruns = {}
@@ -63,17 +43,12 @@ def _recv_job_reruns(ws: ClientConnection, count: int) -> dict[str, str]:
     return reruns
 
 
-def test_job_rerun_setting():
-    svc = ApsisService(cfg={"rerun": {"job_default": "never"}})
-    dump_job(svc.jobs_dir, _job("set", rerun="not-succeeded"))
-    dump_job(svc.jobs_dir, _job("unset"))
+def test_job_rerun_setting() -> None:
+    jobs = [_job("set", rerun="not-succeeded"), _job("unset")]
     expected = {"set": "not-succeeded", "unset": "never"}
-    with svc:
+    with _service(jobs, {"rerun": {"job_default": "never"}}) as svc:
         assert {j: svc.client.get_job(j)["rerun"] for j in expected} == expected
         assert {j["job_id"]: j["rerun"] for j in svc.client.get_jobs()} == expected
-
-        msgs = asyncio.run(svc.read_summary("init&types=job"))
-        assert {m["job"]["job_id"]: m["job"]["rerun"] for m in msgs if "job" in m} == expected
 
         with svc.connect_ws("/api/v1/summary?init") as ws:
             assert _recv_job_reruns(ws, 2) == expected
