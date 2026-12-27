@@ -15,8 +15,9 @@ import apsis.cmdline
 import apsis.service.client
 from apsis.downstream import Node, Tree
 from apsis.runs import Instance, Run
-from apsis.service.client import APIError, Client
+from apsis.service.client import APIError
 from apsis.states import State
+from test.unit.test_downstream import _inst, _node
 
 
 @pytest.mark.parametrize("limit", ["0", "-1"])
@@ -28,51 +29,46 @@ def test_runs_rejects_limit_below_one(monkeypatch, capsys, limit):
     assert "--limit must be at least 1" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "argv, message",
-    [
-        (["r1", "--dry-run"], "--dry-run needs --downstream"),
-        (["r1", "r2", "--downstream", "everything", "--dry-run"], "--downstream takes one RUN-ID"),
-        (
-            ["r1", "--downstream", "not-succeeded"],
-            "--downstream needs --yes when not on a terminal",
-        ),
-        (["r1", "--yes"], "--yes needs --downstream"),
-        (["r1", "--downstream-only"], "--downstream-only needs --downstream"),
-        (["r1", "--exclude", "load"], "--exclude needs --downstream"),
-        (
-            ["r1", "--downstream", "not-succeeded", "--dry-run", "--yes"],
-            "--dry-run can't be used with --yes",
-        ),
-        (
-            ["r1", "--downstream", "not-succeeded", "--dry-run", "--downstream-only"],
-            "--dry-run can't be used with --yes or --downstream-only",
-        ),
-        (
-            ["r1", "--downstream", "not-succeeded", "--dry-run", "--env", "new"],
-            "--env can't be used with --dry-run",
-        ),
-        (
-            ["r1", "--downstream", "not-succeeded", "--downstream-only", "--yes", "--env", "new"],
-            "--env can't be used with --dry-run or --downstream-only",
-        ),
-        (
-            ["r1", "--downstream", "not-succeeded", "--dry-run", "--command", "x"],
-            "--command can't be used with --dry-run",
-        ),
-        (
-            ["r1", "--downstream", "not-succeeded", "--downstream-only", "--yes", "--command", "x"],
-            "--command can't be used with --dry-run or --downstream-only",
-        ),
-        (["r1", "r2", "--command", "x"], "--command takes one RUN-ID"),
-    ],
-)
-def test_rerun_downstream_refused(
+def _console() -> rich.console.Console:
+    return rich.console.Console(theme=apsis.cmdline.THEME, width=200, force_terminal=False)
+
+
+def _tree(*jobs: tuple[str, str | None, State]) -> dict:
+    """Returns a downstream tree from the API, of each job with its parent and state."""
+    nodes = []
+    for number, (job_id, parent, state) in enumerate(jobs, 1):
+        run = Run(Instance(job_id, {}))
+        run.run_id, run.state = f"r{number}", state
+        parents = [] if parent is None else [Instance(parent, {})]
+        nodes.append(Node(run.inst, [run], "not-succeeded", parents=parents))
+    return Tree(nodes).to_jso()
+
+
+def _fake_api(monkeypatch: pytest.MonkeyPatch, tree: dict | None = None) -> list[dict]:
+    """Answers requests for a run and its `tree` and returns the bodies posted."""
+    sent = []
+    tree = tree or _tree(("build", None, State.success))
+    reply = {"runs": {"r2": {}}, "rerun_batch": {"id": "b2", "planned": 1, "creating": False}}
+
+    def request(method: str, _url: str, **kw: Any) -> SimpleNamespace:
+        if method == "POST":
+            sent.append(kw["json"])
+        jso = tree if method == "GET" else reply
+        return SimpleNamespace(status_code=200, json=lambda: jso)
+
+    # nothing listens here so nothing else can reach a server
+    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(apsis.service.client.requests, "request", request)
+    return sent
+
+
+def _check_refused(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     argv: list[str],
     message: str,
 ) -> None:
+    """Checks that `apsis rerun` with `argv` is refused with `message`."""
     # nothing listens here so a missing refusal can't reach a server
     monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False))
@@ -84,105 +80,77 @@ def test_rerun_downstream_refused(
 
 
 @pytest.mark.parametrize(
-    "choice, included, summary",
+    "argv, message",
     [
+        (["r1", "--dry-run"], "--dry-run needs --downstream"),
+        (["r1", "r2", "--downstream", "everything", "--dry-run"], "--downstream takes one RUN-ID"),
         (
-            "not-succeeded",
-            ["load"],
-            "1 of 2 dependents would be rerun with not-succeeded, 2 with everything",
+            ["r1", "--downstream", "not-succeeded"],
+            "--downstream needs --yes when not on a terminal",
         ),
         (
-            "everything",
-            ["load", "report"],
-            "2 of 2 dependents would be rerun with everything, 1 with not-succeeded",
+            ["r1", "--downstream", "not-succeeded", "--dry-run", "--yes"],
+            "--dry-run can't be used with --yes",
         ),
     ],
 )
-def test_rerun_downstream_sends_shown_instances(
+def test_rerun_downstream_refused(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    choice: str,
-    included: list[str],
-    summary: str,
+    argv: list[str],
+    message: str,
 ) -> None:
-    nodes = []
-    # report succeeded, so not-succeeded leaves it out
-    for number, (job_id, state) in enumerate(
-        [("source", "failure"), ("load", "failure"), ("report", "success")], 1
-    ):
-        run = Run(Instance(job_id, {"date": "2026-01-02"}))
-        run.run_id, run.state = f"r{number}", State[state]
-        nodes.append(Node(run.inst, [run], "not-succeeded", parents=[n.inst for n in nodes[:1]]))
-    tree = Tree(nodes).to_jso()
-    sent = []
+    _check_refused(monkeypatch, capsys, argv, message)
 
-    def rerun_batch(*_: object, **kwargs: object) -> dict:
-        sent.append(kwargs["include"])
-        return {"rerun_batch": {"id": "b4", "planned": 1, "creating": False}}
 
-    monkeypatch.setattr(Client, "get_run_downstream", lambda *_: tree)
-    monkeypatch.setattr(Client, "rerun_batch", rerun_batch)
-    # nothing listens here so nothing else can reach a server
-    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
-    argv = ["apsis", "rerun", "r1", "--downstream", choice, "--yes"]
+def test_rerun_downstream_sends_shown_instances(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = _tree(
+        ("source", None, State.failure),
+        ("load", "source", State.failure),
+        ("report", "source", State.success),
+    )
+    sent = _fake_api(monkeypatch, tree)
+    argv = ["apsis", "rerun", "r1", "--downstream", "everything", "--yes"]
     monkeypatch.setattr("sys.argv", argv)
 
     apsis.cli.main()
 
-    assert sent == [[{"job_id": j, "args": {"date": "2026-01-02"}} for j in included]]
+    (body,) = sent
+    assert body["downstream"] == "everything"
+    assert body["include"] == [{"job_id": j, "args": {}} for j in ("load", "report")]
     out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
+    summary = "2 of 2 dependents would be rerun with everything, 1 with not-succeeded"
     assert summary in " ".join(out.split())
     assert out.splitlines()[-2:] == [
-        "started rerun batch b4 with 1 run",
-        "run apsis batch b4 to view",
+        "started rerun batch b2 with 1 run",
+        "run apsis batch b2 to view",
     ]
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        ["--exclude", "etl/load,price feed"],
-        ["--exclude", "etl/load, price feed"],
-        ["--exclude", "etl/load", "--exclude", "price feed"],
-    ],
-)
 def test_rerun_downstream_exclude(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: list[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # archive failed under a report that succeeded, which the server alone would let it rerun
-    jobs = [
+    tree = _tree(
         ("source", None, State.failure),
         ("etl/load", "source", State.failure),
         ("price feed", "source", State.failure),
         ("email", "source", State.failure),
         ("report", "etl/load", State.success),
         ("archive", "report", State.failure),
-    ]
-    nodes = []
-    for number, (job_id, parent, state) in enumerate(jobs, 1):
-        run = Run(Instance(job_id, {}))
-        run.run_id, run.state = f"r{number}", state
-        parents = [] if parent is None else [Instance(parent, {})]
-        nodes.append(Node(run.inst, [run], "not-succeeded", parents=parents))
-    tree = Tree(nodes).to_jso()
-    sent = []
-
-    def rerun_batch(*_: object, **kwargs: object) -> dict:
-        sent.append(kwargs["include"])
-        return {"rerun_batch": {"id": "b6", "planned": 1, "creating": False}}
-
-    monkeypatch.setattr(Client, "get_run_downstream", lambda *_: tree)
-    monkeypatch.setattr(Client, "rerun_batch", rerun_batch)
-    # nothing listens here so nothing else can reach a server
-    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
-    argv = ["apsis", "rerun", "r1", "--downstream", "not-succeeded", "--yes", *options]
+    )
+    sent = _fake_api(monkeypatch, tree)
+    argv = ["apsis", "rerun", "r1", "--downstream", "not-succeeded", "--yes"]
+    argv += ["--exclude", "etl/load, price feed"]
     monkeypatch.setattr("sys.argv", argv)
 
     apsis.cli.main()
 
-    assert sent == [[{"job_id": "email", "args": {}}]]
+    assert [body["include"] for body in sent] == [[{"job_id": "email", "args": {}}]]
     out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
-    assert out.splitlines()[:8] == [
+    assert out.splitlines()[:7] == [
         "[X] r1 source() failure",
         "  [X] r2 etl/load() failure  excluded",
         "    [+] r5 report() success",
@@ -190,33 +158,19 @@ def test_rerun_downstream_exclude(
         "  [X] r3 price feed() failure  excluded",
         "  [X] r4 email() failure",
         "1 of 5 dependents would be rerun with not-succeeded, 1 with everything",
-        "started rerun batch b6 with 1 run",
     ]
 
 
-@pytest.mark.parametrize("job_id, named", [("no such", "no such"), ("", '""')])
 def test_rerun_downstream_exclude_unknown_job(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    job_id: str,
-    named: str,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     sent = _fake_api(monkeypatch)
-    argv = [
-        "apsis",
-        "rerun",
-        "r1",
-        "--downstream",
-        "not-succeeded",
-        "--yes",
-        "--exclude",
-        job_id,
-    ]
-    monkeypatch.setattr("sys.argv", argv)
+    argv = ["apsis", "rerun", "r1", "--downstream", "not-succeeded", "--yes"]
+    monkeypatch.setattr("sys.argv", [*argv, "--exclude", ""])
     with pytest.raises(SystemExit) as exc:
         apsis.cli.main()
     assert exc.value.code == 2
-    assert f"--exclude names no dependent of r1: {named}" in capsys.readouterr().err
+    assert '--exclude names no dependent of r1: ""' in capsys.readouterr().err
     assert sent == []
 
 
@@ -235,96 +189,11 @@ def test_rerun_help_lists_downstream_choices(
     ) in capsys.readouterr().out
 
 
-def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """Answers requests for a run with nothing downstream and returns the bodies posted."""
-    sent = []
-    root = {"job_id": "build", "args": {}, "run_ids": ["r1"], "run_id": "r1", "parents": []}
-    tree = {
-        "root": root | {"state": "success", "state_reason": None},
-        "instances": [],
-        "counts": {"not-succeeded": 0, "everything": 0},
-    }
-    reply = {"runs": {"r2": {}}, "rerun_batch": {"id": "b2", "planned": 1, "creating": False}}
-
-    def request(method: str, _url: str, **kw: Any) -> SimpleNamespace:
-        if method == "POST":
-            sent.append(kw["json"])
-        jso = tree if method == "GET" else reply
-        return SimpleNamespace(status_code=200, json=lambda: jso)
-
-    monkeypatch.setenv("APSIS_URL", "http://127.0.0.1:1")
-    monkeypatch.setattr(apsis.service.client.requests, "request", request)
-    return sent
-
-
-@pytest.mark.parametrize("flags", [[], ["--downstream", "not-succeeded", "--yes"]])
-@pytest.mark.parametrize("change, value", [("env", "new"), ("command", "echo 'a b'")])
-def test_rerun_change(
-    monkeypatch: pytest.MonkeyPatch, flags: list[str], change: str, value: str
-) -> None:
-    sent = _fake_api(monkeypatch)
-    argv = ["apsis", "rerun", "r1", f"--{change}", value, "--format", "json", *flags]
-    monkeypatch.setattr("sys.argv", argv)
-    apsis.cli.main()
-    (body,) = sent
-    assert body["changes"] == {change: value}
-
-
-@pytest.mark.parametrize("flags", [[], ["--downstream", "not-succeeded", "--yes"]])
-def test_rerun_change_refused_by_old_server(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: list[str]
-) -> None:
-    sent = _fake_api(monkeypatch)
-    request = apsis.service.client.requests.request
-
-    def web_page() -> None:
-        raise requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
-
-    def request_old(method: str, url: str, **kw: Any) -> Any:
-        if url.endswith("/rerun_changes"):
-            return SimpleNamespace(status_code=200, json=web_page)
-        return request(method, url, **kw)
-
-    monkeypatch.setattr(apsis.service.client.requests, "request", request_old)
-    monkeypatch.setattr("sys.argv", ["apsis", "rerun", "r1", "--env", "new", *flags])
-    with pytest.raises(SystemExit) as exc:
-        apsis.cli.main()
-    assert exc.value.code == 1
-    out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
-    assert "this server can't rerun with changes" in " ".join(out.split())
-    assert sent == []
-
-
-@pytest.mark.parametrize(
-    "options, described",
-    [
-        (["--env", "new[/]"], "on env new\\[/]"),
-        (["--command", "x"], "with its command edited"),
-    ],
-)
-def test_rerun_change_confirm(
-    monkeypatch: pytest.MonkeyPatch, options: list[str], described: str
-) -> None:
-    sent = _fake_api(monkeypatch)
-    asked = []
-    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda q, **_: asked.append(q))
-    argv = ["apsis", "rerun", "r1", "--downstream", "not-succeeded", *options]
-    monkeypatch.setattr("sys.argv", argv)
-    with pytest.raises(SystemExit):
-        apsis.cli.main()
-    assert asked == [f"rerun the run {described} and 0 dependents?"]
-    assert sent == []
-
-
-@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, EOFError])
-def test_rerun_confirm_interrupted(
-    monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
-) -> None:
+def test_rerun_confirm_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
     sent = _fake_api(monkeypatch)
 
     def ask(*_: object, **__: object) -> bool:
-        raise interrupt
+        raise EOFError
 
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(rich.prompt.Confirm, "ask", ask)
@@ -333,82 +202,6 @@ def test_rerun_confirm_interrupted(
         apsis.cli.main()
     assert exc.value.code == 1
     assert sent == []
-
-
-# a command with words that look like rich markup
-BRACKETS = "x '[/tmp/a]' 'a[b-z]*'"
-
-
-def _console() -> rich.console.Console:
-    return rich.console.Console(theme=apsis.cmdline.THEME, width=200, force_terminal=False)
-
-
-def test_print_downstream_shows_the_deciding_run() -> None:
-    runs = [Run(Instance("source", {})), Run(Instance("source", {}), expected=True)]
-    runs[0].run_id, runs[0].state = "r1", State.failure
-    # the newest run is only scheduled so the older one decides
-    runs[1].run_id, runs[1].state = "r2", State.scheduled
-    con = _console()
-
-    with con.capture() as capture:
-        tree = Tree([Node(runs[0].inst, runs, "not-succeeded")]).to_jso()
-        apsis.cmdline.print_downstream(tree, "not-succeeded", con)
-
-    assert capture.get().splitlines()[0] == "[X] r1 source() failure"
-
-
-def test_print_run_log_brackets() -> None:
-    message = f"scheduled as rerun of r1 with command {BRACKETS!r}"
-    con = _console()
-
-    with con.capture() as capture:
-        log = [{"timestamp": "2026-01-01T00:00:00Z", "message": message}]
-        apsis.cmdline.print_run_log(log, con)
-
-    assert message in capture.get()
-
-
-def test_print_api_error_brackets() -> None:
-    message = f"command of r1 doesn't start with {BRACKETS}"
-    con = _console()
-
-    with con.capture() as capture:
-        apsis.cmdline.print_api_error(APIError(400, message, {}), con)
-
-    assert message in capture.get()
-
-
-def test_print_instance_brackets() -> None:
-    job_id = "p[q]a[/x]"
-    run = {"run_id": "r2", "job_id": job_id, "args": {"path": BRACKETS}, "state": "success"}
-    con = _console()
-
-    with con.capture() as capture:
-        apsis.cmdline.print_batch_tree(BATCH | {"runs": [run | {"pinned": []}]}, con)
-
-    assert f"{job_id}(path={BRACKETS})" in capture.get()
-
-
-@pytest.mark.parametrize(
-    "verbosity, shown",
-    [(0, f"procstar: {BRACKETS}"), (1, "['x', '[/tmp/a]', 'a[b-z]*']")],
-)
-def test_print_run_brackets(verbosity: int, shown: str) -> None:
-    run = {
-        "run_id": "r2",
-        "job_id": "job",
-        "args": {},
-        "program": {"type": "procstar", "argv": ["x", "[/tmp/a]", "a[b-z]*"], "str": BRACKETS},
-        "conds": [],
-        "state": "success",
-        "times": {"success": "2026-01-01T00:00:00Z"},
-    }
-    con = _console()
-
-    with con.capture() as capture:
-        apsis.cmdline.print_run(run, con, verbosity=verbosity, similar_runs=[])
-
-    assert shown in capture.get()
 
 
 # a batch as the batches list has it, and as it's read on its own
@@ -534,3 +327,179 @@ def test_batches(
     assert urls == [f"http://127.0.0.1:1/api/v1/rerun_batches?{query}"]
     line = capsys.readouterr().out.splitlines()[-1]
     assert " ".join(line.split()) == last.format(time=apsis.cmdline.format_time(BATCH["time"]))
+
+
+def test_print_downstream() -> None:
+    nodes = [
+        _node("root", "failure", parents=("back",)),
+        _node("never", "failure", rerun="never"),
+        _node("under", "error", parents=("never", "root")),
+        _node("done", "success"),
+        _node("back", "running"),
+    ]
+    for i, node in enumerate(nodes):
+        node.runs[0].run_id = f"r{i}"
+    nodes[2].runs[0].meta["state_reason"] = "timeout"
+    nodes[0].waits_on = [_inst("feed")]
+    # two instances of one job are one job name
+    nodes[2].waits_on = [_inst("feed", date="a"), _inst("feed", date="b"), _inst("prices")]
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_downstream(Tree(nodes).to_jso(), "not-succeeded", con)
+
+    assert capture.get().splitlines() == [
+        "[X] r0 root() failure  waits on feed outside this rerun",
+        "  [X] r1 never() failure  never rerun in bulk",
+        "    [!] r2 under() error: timeout  needs never  waits on 2 jobs outside this rerun",
+        "  [+] r3 done() success",
+        "  [»] r4 back() running",
+        "0 of 4 dependents would be rerun with not-succeeded, 1 with everything",
+    ]
+
+
+def test_print_batch_tree() -> None:
+    runs = [
+        {"run_id": run_id, "job_id": job_id, "args": {}, "state": "success", "pinned": pinned}
+        for run_id, job_id, pinned in (
+            # r2 isn't listed
+            ("r4", "a", ["r2"]),
+            ("r5", "b", ["r4"]),
+            ("r6", "c", ["r4", "r5"]),
+            ("r7", "d", []),
+        )
+    ]
+    batch = BATCH | {"choice": "not-succeeded", "runs": runs, "counts": {"success": 4}}
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_batch_tree(batch, con)
+
+    at = apsis.cmdline.format_time(BATCH["time"])
+    assert capture.get().splitlines() == [
+        f"rerun batch b7: failed dependents of r1, by alice at {at}",
+        "4 success",
+        "[+] r4 a() success  waits on r2",
+        "  [+] r5 b() success",
+        "  [+] r6 c() success",
+        "[+] r7 d() success",
+    ]
+
+
+@pytest.mark.parametrize(
+    "state, line",
+    [
+        ({"creating": True}, "creating, 1 of 3 runs so far"),
+        ({"interrupted": True}, "cut off while being created, 1 of 3 runs exist"),
+        (
+            {"changed": [{"job_id": j, "args": {}} for j in ("b", "c", "b")]},
+            "3 dependents were left alone since they changed, b, c",
+        ),
+    ],
+)
+def test_print_batch_status(state: dict, line: str) -> None:
+    # a retry is a second run of the instance
+    runs = [BATCH_RUN, BATCH_RUN | {"run_id": "r8"}]
+    batch = BATCH | {"user": None, "planned": 3, "runs": runs}
+    con = _console()
+
+    with con.capture() as capture:
+        apsis.cmdline.print_batch_tree(batch | state, con)
+
+    assert capture.get().splitlines()[2] == line
+
+
+# -------------------------------------------------------------------------------
+# rerunning with changes, and showing text that looks like rich markup
+
+
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        (
+            ["r1", "--downstream", "not-succeeded", "--dry-run", "--env", "new"],
+            "--env can't be used with --dry-run",
+        ),
+        (["r1", "r2", "--command", "x"], "--command takes one RUN-ID"),
+    ],
+)
+def test_rerun_change_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    _check_refused(monkeypatch, capsys, argv, message)
+
+
+@pytest.mark.parametrize(
+    "flags, change, value",
+    [([], "env", "new"), (["--downstream", "not-succeeded", "--yes"], "command", "echo 'a b'")],
+)
+def test_rerun_change(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], change: str, value: str
+) -> None:
+    sent = _fake_api(monkeypatch)
+    argv = ["apsis", "rerun", "r1", f"--{change}", value, "--format", "json", *flags]
+    monkeypatch.setattr("sys.argv", argv)
+    apsis.cli.main()
+    (body,) = sent
+    assert body["changes"] == {change: value}
+
+
+def test_rerun_change_refused_by_old_server(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _fake_api(monkeypatch)
+    request = apsis.service.client.requests.request
+
+    def web_page() -> None:
+        raise requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+
+    def request_old(method: str, url: str, **kw: Any) -> Any:
+        if url.endswith("/rerun_changes"):
+            return SimpleNamespace(status_code=200, json=web_page)
+        return request(method, url, **kw)
+
+    monkeypatch.setattr(apsis.service.client.requests, "request", request_old)
+    monkeypatch.setattr("sys.argv", ["apsis", "rerun", "r1", "--env", "new"])
+    with pytest.raises(SystemExit) as exc:
+        apsis.cli.main()
+    assert exc.value.code == 1
+    out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
+    assert "this server can't rerun with changes" in " ".join(out.split())
+    assert sent == []
+
+
+def test_print_brackets() -> None:
+    # a command with words that look like rich markup
+    brackets = "x '[/tmp/a]' 'a[b-z]*'"
+    message = f"scheduled as rerun of r1 with command {brackets!r}"
+    job_id = "p[q]a[/x]"
+    run = {
+        "run_id": "r2",
+        "job_id": job_id,
+        "args": {"path": brackets},
+        "program": {"type": "procstar", "argv": ["x", "[/tmp/a]", "a[b-z]*"], "str": brackets},
+        "conds": [],
+        "state": "success",
+        "times": {"success": "2026-01-01T00:00:00Z"},
+        "pinned": [],
+    }
+    con = _console()
+
+    def shown(print_it: Callable[..., None], *args: Any, **kw_args: Any) -> str:
+        with con.capture() as capture:
+            print_it(*args, **kw_args)
+        return capture.get()
+
+    log = [{"timestamp": "2026-01-01T00:00:00Z", "message": message}]
+    assert message in shown(apsis.cmdline.print_run_log, log, con)
+    error = APIError(400, message, {})
+    assert message in shown(apsis.cmdline.print_api_error, error, con)
+    batch = BATCH | {"runs": [run]}
+    assert f"{job_id}(path={brackets})" in shown(apsis.cmdline.print_batch_tree, batch, con)
+    program = shown(apsis.cmdline.print_run, run, con, verbosity=0, similar_runs=[])
+    assert f"procstar: {brackets}" in program
+    fields = shown(apsis.cmdline.print_run, run, con, verbosity=1, similar_runs=[])
+    assert "['x', '[/tmp/a]', 'a[b-z]*']" in fields

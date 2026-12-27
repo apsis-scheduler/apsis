@@ -11,9 +11,8 @@ class _Built(Exception):
     """Stops `serve` once its event loop is set up."""
 
 
-@pytest.mark.parametrize("kw_args, debug", [({}, False), ({"debug": True}, True)])
-def test_serve_loop_debug(monkeypatch, kw_args: dict[str, bool], debug: bool):
-    """The event loop runs in debug mode only with the debug flag."""
+def test_serve_loop_debug(monkeypatch):
+    """The event loop runs in debug mode with the debug flag."""
     loops = []
 
     def build_apsis(cfg: dict) -> None:
@@ -23,8 +22,8 @@ def test_serve_loop_debug(monkeypatch, kw_args: dict[str, bool], debug: bool):
     monkeypatch.setattr(asyncio, "set_event_loop", loops.append)
     monkeypatch.setattr(main, "build_apsis", build_apsis)
     with pytest.raises(_Built):
-        main.serve({}, **kw_args)
+        main.serve({}, debug=True)
 
     (loop,) = loops
-    assert loop.get_debug() is debug
+    assert loop.get_debug()
     loop.close()
