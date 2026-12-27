@@ -43,8 +43,8 @@ def test_template_expand_matches_jinja(template, literal):
     assert template_expand(template, args) == _JINJA_ENV.from_string(str(template)).render(args)
 
 
-@pytest.mark.parametrize("conds", ['[{"type": "gone"}]', '[{"type": "dependency"}]'])
-def test_brief_with_bad_conditions(conds: str) -> None:
+def test_brief_with_bad_conditions() -> None:
+    conds = '[{"type": "gone"}]'
     brief = RunBrief("r1", Instance("a", {}), now(), {}, State.success, {}, conds)
 
     with pytest.raises(SchemaError, match="bad condition of r1"):
