@@ -3,6 +3,7 @@ import pytest
 
 from ruamel.yaml.constructor import DuplicateKeyError
 import apsis.config
+from apsis.jobs import Job
 
 
 @pytest.mark.parametrize(
@@ -21,6 +22,29 @@ def test_invalid_enabled_config(tmp_path: Path, name: str, value: str) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(f"{name}:\n  enabled: {value}\n")
     with pytest.raises(ValueError, match=f"{name}.enabled must be a boolean"):
+        apsis.config.load(path)
+
+
+def test_rerun_config(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("rerun: {downstream: {window_before: 1h, window_after: null}}")
+    cfg = apsis.config.load(path)
+    assert Job("job").get_rerun(cfg) == "not-succeeded"
+    assert cfg["rerun"]["downstream"] == {"window_before": 3600, "window_after": 7 * 86400}
+
+
+@pytest.mark.parametrize(
+    "rerun, message",
+    [
+        ("{job_default: sometimes}", "rerun.job_default must be one of not-succeeded, never"),
+        ("{downstream: {window_before: -1h}}", "window_before has negative duration"),
+        ("{downstream: {window_after: inf}}", "rerun.downstream.window_after must be finite"),
+    ],
+)
+def test_invalid_rerun_config(tmp_path: Path, rerun: str, message: str) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(f"rerun: {rerun}")
+    with pytest.raises(ValueError, match=message):
         apsis.config.load(path)
 
 

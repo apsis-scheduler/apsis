@@ -18,11 +18,12 @@ from .actions import Action
 from .actions.schedule import successor_from_jso
 from .cond import Condition
 from .cond.dependency import Dependency
+from .config import RERUN_JOB_DEFAULT, RERUN_VALUES
 from .exc import JobError, JobsDirErrors, SchemaError
 from .lib import itr
 from .lib.json import to_array, to_narray, check_schema
 from .lib.parse import parse_duration
-from .lib.py import tupleize, format_ctor
+from .lib.py import tupleize, format_ctor, get_cfg
 from .program import Program, NoOpProgram
 from .runs import BIND_ARGS, eval_enabled, is_template, template_expand
 from .schedule import schedule_to_jso, schedule_from_jso
@@ -75,6 +76,7 @@ class Job:
         meta={},
         ad_hoc=False,
         retry=None,
+        rerun=None,
     ):
         """
         :param schedules:
@@ -86,6 +88,9 @@ class Job:
           Dict of metadata.  Must be JSON-serializable.
         :param retry:
           `Retry` policy for failed runs, or none for no retries.
+        :param rerun:
+          How runs may be rerun in bulk, one of `RERUN_VALUES`, or none for the
+          instance default.
         """
         self.job_id = None if job_id is None else str(job_id)
         self.params = frozenset(str(p) for p in tupleize(params))
@@ -96,6 +101,13 @@ class Job:
         self.meta = meta
         self.ad_hoc = bool(ad_hoc)
         self.retry = retry
+        self.rerun = rerun
+
+    def get_rerun(self, cfg: dict) -> str:
+        """Returns how runs of this job may be rerun in bulk."""
+        if self.rerun is None:
+            return get_cfg(cfg, "rerun.job_default", RERUN_JOB_DEFAULT)
+        return self.rerun
 
     def __repr__(self):
         return format_ctor(
@@ -109,6 +121,7 @@ class Job:
             meta=self.meta,
             ad_hoc=self.ad_hoc,
             retry=self.retry,
+            rerun=self.rerun,
         )
 
     def __eq__(self, other):
@@ -122,6 +135,7 @@ class Job:
             and other.actions == self.actions
             and other.meta == self.meta
             and other.retry == self.retry
+            and other.rerun == self.rerun
         )
 
     def to_jso(self):
@@ -137,6 +151,8 @@ class Job:
         }
         if self.retry is not None:
             jso["retry"] = self.retry.to_jso()
+        if self.rerun is not None:
+            jso["rerun"] = self.rerun
         return jso
 
     @classmethod
@@ -170,6 +186,10 @@ class Job:
             retry = pop("retry", default=None)
             retry = None if retry is None else Retry.from_jso(retry)
 
+            rerun = pop("rerun", default=None)
+            if rerun is not None and rerun not in RERUN_VALUES:
+                raise SchemaError(f"rerun must be one of {', '.join(RERUN_VALUES)}")
+
         return cls(
             job_id,
             params,
@@ -180,6 +200,7 @@ class Job:
             meta=metadata,
             ad_hoc=ad_hoc,
             retry=retry,
+            rerun=rerun,
         )
 
 

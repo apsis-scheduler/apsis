@@ -457,6 +457,12 @@ class Client:
     def get_run_dependencies(self, run_id):
         return self.__get("/api/v1/runs", run_id, "dependencies")[run_id]
 
+    def get_run_downstream(self, run_id: str) -> dict:
+        """
+        Returns the tree of job instances downstream of `run_id`.
+        """
+        return self.__get("/api/v1/runs", run_id, "downstream")
+
     @asynccontextmanager
     async def get_run_updates(self, run_id, *, init=False):
         """

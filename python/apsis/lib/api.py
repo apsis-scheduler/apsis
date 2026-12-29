@@ -2,11 +2,15 @@ import brotli
 import gzip
 import logging
 import sanic
+from typing import TYPE_CHECKING
 import zlib
 
 from apsis.cond.dependency import Dependency
 from apsis.runs import BIND_ARGS, eval_enabled, is_template, template_expand
 from apsis.schedule import schedule_to_jso
+
+if TYPE_CHECKING:
+    from apsis.jobs import Job, Jobs
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +108,7 @@ def _to_jsos(objs):
     return [] if objs is None else [_to_jso(o) for o in objs]
 
 
-def job_to_jso(job, jobs=None) -> dict:
+def job_to_jso(job: "Job", jobs: "Jobs | None" = None, *, cfg: dict | None = None) -> dict:
     """
     Serializes a job for the API / web UI.
 
@@ -240,6 +244,7 @@ def job_to_jso(job, jobs=None) -> dict:
         "action": [_to_jso(a) for a in job.actions],
         "metadata": job.meta,
         "ad_hoc": job.ad_hoc,
+        "rerun": job.get_rerun(cfg or {}),
     }
 
 

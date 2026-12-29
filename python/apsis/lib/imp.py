@@ -2,6 +2,7 @@
 Import-related functions.
 """
 
+import functools
 import sys
 
 # -------------------------------------------------------------------------------
@@ -43,6 +44,8 @@ def getattr_qualname(obj, qualname):
     return result
 
 
+# stored runs name the types of their programs and conditions this way, so this runs for each one read
+@functools.cache
 def import_fqname(name):
     """
     Looks up a fully qualified name, importing modules as needed.

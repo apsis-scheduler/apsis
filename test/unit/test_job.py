@@ -202,3 +202,25 @@ def test_retry_job_eq():
 def test_retry_invalid(retry):
     with pytest.raises(SchemaError):
         _retry_job(retry)
+
+
+def _rerun_job(rerun):
+    jso = {"program": {"type": "no-op"}}
+    if rerun is not None:
+        jso["rerun"] = rerun
+    return Job.from_jso(jso, "test job")
+
+
+def test_rerun_jso():
+    job = _rerun_job("never")
+    assert "rerun='never'" in repr(job)
+    assert Job.from_jso(job.to_jso(), job.job_id) == job
+    unset = _rerun_job(None)
+    assert unset.rerun is None
+    assert "rerun" not in unset.to_jso()
+    assert unset != job
+
+
+def test_rerun_invalid():
+    with pytest.raises(SchemaError, match="rerun must be one of not-succeeded, never"):
+        _rerun_job("sometimes")

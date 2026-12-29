@@ -335,7 +335,7 @@ async def test_send_scoped_init_runs(tmp_path, monkeypatch):
 async def test_send_scoped_init_jobs_and_conns(tmp_path, monkeypatch):
     run_store = make_run_store(tmp_path)
     (run,) = add_runs(run_store, "x", 1)
-    apsis = SimpleNamespace(jobs=InMemoryJobs([Job("x"), Job("y")]), run_store=run_store)
+    apsis = SimpleNamespace(jobs=InMemoryJobs([Job("x"), Job("y")]), run_store=run_store, cfg={})
 
     conn = SimpleNamespace(to_jso=lambda: {"conn_id": "c"})
     with monkeypatch.context() as m:

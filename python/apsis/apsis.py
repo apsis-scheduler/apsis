@@ -13,6 +13,7 @@ import traceback
 from . import procstar
 from .actions import Action
 from .cond.base import PolledCondition, RunStoreCondition, NonmonotonicRunStoreCondition
+from .downstream import MAX_TREE_BUILDS, Tree, get_tree
 from .host_group import config_host_groups
 from .jobs import Jobs, load_jobs_dir, diff_jobs_dirs
 from .lib.api import run_to_summary_jso
@@ -84,6 +85,8 @@ class Apsis:
         self.__action_tasks = TaskGroup(log)
         # Running program instances, keyed by run_id. Not persisted to DB.
         self._running_programs = {}
+        # limits the downstream trees being built at once
+        self.__tree_builds = asyncio.Semaphore(MAX_TREE_BUILDS)
 
         self.cfg = cfg
         # FIXME: This should go in `apsis.config.config_globals` or similar.
@@ -700,6 +703,11 @@ class Apsis:
         self.run_store.get(run_id)
         return self.__db.run_log_db.query(run_id=run_id)
 
+    async def get_downstream_tree(self, run: Run) -> Tree:
+        """Builds the downstream tree of `run` once a tree build is free."""
+        async with self.__tree_builds:
+            return await get_tree(self.run_store, self.jobs, self.cfg, run)
+
     async def rerun(self, run, *, time=None, meta={}, user: str | None = None):
         """
         Creates a rerun of `run`.
@@ -1062,8 +1070,10 @@ async def reload_jobs(apsis, *, dry_run=False, user: str | None = None):
         for job_id in rem_ids:
             publish(messages.make_job_delete(job_id))
         for job_id in add_ids:
-            publish(messages.make_job_add(apsis.jobs.get_job(job_id), jobs=apsis.jobs))
+            publish(
+                messages.make_job_add(apsis.jobs.get_job(job_id), jobs=apsis.jobs, cfg=apsis.cfg)
+            )
         for job_id in chg_ids:
-            publish(messages.make_job(apsis.jobs.get_job(job_id), jobs=apsis.jobs))
+            publish(messages.make_job(apsis.jobs.get_job(job_id), jobs=apsis.jobs, cfg=apsis.cfg))
 
     return rem_ids, add_ids, chg_ids

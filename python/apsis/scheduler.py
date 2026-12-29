@@ -5,6 +5,7 @@ from ora import Time, now
 
 from .runs import Instance
 from apsis.lib.parse import parse_duration
+from apsis.lib.py import get_cfg
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,11 @@ def get_insts_to_schedule(job, start, stop):
                 yield sched_time, stop_time, Instance(job.job_id, args)
 
 
+def get_horizon(cfg: dict) -> float:
+    """Returns `schedule.horizon` in seconds."""
+    return parse_duration(get_cfg(cfg, "schedule.horizon", 86400))
+
+
 class Scheduler:
     """
     Agent that creates and schedules new runs according to job schedules, up
@@ -46,10 +52,10 @@ class Scheduler:
         :param schedule:
           Function of `time, run` that schedules a run.
         """
-        cfg = cfg.get("schedule", {})
-
-        horizon = parse_duration(cfg.get("horizon", 86400))
+        horizon = get_horizon(cfg)
         assert horizon > 0
+
+        cfg = cfg.get("schedule", {})
 
         max_age = cfg.get("max_age")
         if max_age is not None:
