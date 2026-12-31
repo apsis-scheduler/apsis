@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from ora import Time, Daytime, NonexistentDateDaytime, now, get_display_time_zone
 import rich.box
 import rich.console
@@ -8,6 +8,7 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 import rich.theme
+import shlex
 import yaml
 
 import apsis.lib.itr
@@ -369,10 +370,13 @@ def _format_counts(counts: dict[str, int]) -> str:
 
 
 def print_rerun_batches(
-    reply: dict, con: rich.console.Console, *, limit: int | None = None
+    reply: dict,
+    con: rich.console.Console,
+    *,
+    options: Sequence[tuple[str, str | int | None]] = (),
 ) -> None:
     """
-    Prints a page of rerun batches from the API, read with `limit`.
+    Prints a page of rerun batches from the API, read with command line `options`.
     """
     batches = reply["batches"]
     if len(batches) == 0:
@@ -397,9 +401,9 @@ def print_rerun_batches(
     con.print(table)
 
     if reply["more"]:
-        size = "" if limit is None else f" --limit {limit}"
-        command = f"apsis batches --before {batches[-1]['id']}{size}"
-        con.print(f"run {command} to view older batches", soft_wrap=True)
+        given = [str(w) for flag, value in options if value is not None for w in (flag, value)]
+        command = shlex.join(["apsis", "batches", "--before", batches[-1]["id"], *given])
+        con.print(f"run {escape(command)} to view older batches", soft_wrap=True)
 
 
 # what a batch of each choice reran, in the website's words
