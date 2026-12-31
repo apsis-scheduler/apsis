@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import requests
 import rich.console
 import rich.prompt
 import rich.text
@@ -14,6 +15,7 @@ import apsis.cmdline
 import apsis.service.client
 from apsis.downstream import Node, Tree
 from apsis.runs import Instance, Run
+from apsis.service.client import APIError
 from apsis.states import State
 from test.unit.test_downstream import _inst, _node
 
@@ -423,3 +425,99 @@ def test_print_batch_status(state: dict, line: str) -> None:
         apsis.cmdline.print_batch_tree(batch | state, con)
 
     assert capture.get().splitlines()[2] == line
+
+
+# -------------------------------------------------------------------------------
+# rerunning with changes, and showing text that looks like rich markup
+
+
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        (
+            ["r1", "--downstream", "not-succeeded", "--dry-run", "--env", "new"],
+            "--env can't be used with --dry-run",
+        ),
+        (["r1", "r2", "--command", "x"], "--command takes one RUN-ID"),
+    ],
+)
+def test_rerun_change_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    _check_refused(monkeypatch, capsys, argv, message)
+
+
+@pytest.mark.parametrize(
+    "flags, change, value",
+    [([], "env", "new"), (["--downstream", "not-succeeded", "--yes"], "command", "echo 'a b'")],
+)
+def test_rerun_change(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], change: str, value: str
+) -> None:
+    sent = _fake_api(monkeypatch)
+    argv = ["apsis", "rerun", "r1", f"--{change}", value, "--format", "json", *flags]
+    monkeypatch.setattr("sys.argv", argv)
+    apsis.cli.main()
+    (body,) = sent
+    assert body["changes"] == {change: value}
+
+
+def test_rerun_change_refused_by_old_server(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _fake_api(monkeypatch)
+    request = apsis.service.client.requests.request
+
+    def web_page() -> None:
+        raise requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+
+    def request_old(method: str, url: str, **kw: Any) -> Any:
+        if url.endswith("/rerun_changes"):
+            return SimpleNamespace(status_code=200, json=web_page)
+        return request(method, url, **kw)
+
+    monkeypatch.setattr(apsis.service.client.requests, "request", request_old)
+    monkeypatch.setattr("sys.argv", ["apsis", "rerun", "r1", "--env", "new"])
+    with pytest.raises(SystemExit) as exc:
+        apsis.cli.main()
+    assert exc.value.code == 1
+    out = rich.text.Text.from_ansi(capsys.readouterr().out).plain
+    assert "this server can't rerun with changes" in " ".join(out.split())
+    assert sent == []
+
+
+def test_print_brackets() -> None:
+    # a command with words that look like rich markup
+    brackets = "x '[/tmp/a]' 'a[b-z]*'"
+    message = f"scheduled as rerun of r1 with command {brackets!r}"
+    job_id = "p[q]a[/x]"
+    run = {
+        "run_id": "r2",
+        "job_id": job_id,
+        "args": {"path": brackets},
+        "program": {"type": "procstar", "argv": ["x", "[/tmp/a]", "a[b-z]*"], "str": brackets},
+        "conds": [],
+        "state": "success",
+        "times": {"success": "2026-01-01T00:00:00Z"},
+        "pinned": [],
+    }
+    con = _console()
+
+    def shown(print_it: Callable[..., None], *args: Any, **kw_args: Any) -> str:
+        with con.capture() as capture:
+            print_it(*args, **kw_args)
+        return capture.get()
+
+    log = [{"timestamp": "2026-01-01T00:00:00Z", "message": message}]
+    assert message in shown(apsis.cmdline.print_run_log, log, con)
+    error = APIError(400, message, {})
+    assert message in shown(apsis.cmdline.print_api_error, error, con)
+    batch = BATCH | {"runs": [run]}
+    assert f"{job_id}(path={brackets})" in shown(apsis.cmdline.print_batch_tree, batch, con)
+    program = shown(apsis.cmdline.print_run, run, con, verbosity=0, similar_runs=[])
+    assert f"procstar: {brackets}" in program
+    fields = shown(apsis.cmdline.print_run, run, con, verbosity=1, similar_runs=[])
+    assert "['x', '[/tmp/a]', 'a[b-z]*']" in fields
