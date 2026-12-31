@@ -13,6 +13,7 @@ import re
 import resource
 import sys
 import traceback
+from typing import Any
 import ujson
 
 from . import procstar
@@ -1113,8 +1114,8 @@ class Apsis:
             "as_of": str(as_of),
         }
 
-    def get_batches(self, before: str | None, limit: int) -> dict:
-        """Returns up to `limit` batches numbered below `before`, newest first, and if more exist."""
+    def get_batches(self, before: str | None, limit: int, **filters: Any) -> dict:
+        """Returns up to `limit` batches below `before` that match `filters`, and if more exist."""
         self.__check_batch_index()
         number = sys.maxsize
         if before is not None:
@@ -1123,7 +1124,7 @@ class Apsis:
                 raise ValueError(f"invalid before: {before}")
             number = int(match[1])
         # one extra to tell whether there are more
-        starts = self.run_store.batch_start_summaries(number, limit + 1)
+        starts = self.run_store.batch_start_summaries(number, limit + 1, **filters)
         batches = []
         for start in starts[:limit]:
             run = ujson.loads(start)["run_summary"]
