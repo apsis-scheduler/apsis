@@ -13,6 +13,7 @@ import websockets
 
 from . import messages
 from .summary import (
+    _parse_arg,
     make_summary_predicate,
     parse_summary_scope,
     send_scoped_init,
@@ -647,6 +648,14 @@ async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
             raise ValueError("limit must be positive")
         since = _pop_arg(args, "since")
         until = _pop_arg(args, "until")
+        order = _pop_arg(args, "order")
+        if order not in (None, "desc", "asc"):
+            raise ValueError(f"invalid order: {order}")
+        if order == "asc" and before is not None:
+            raise ValueError("before is not allowed with order=asc")
+        run_args = [_parse_arg(a) for a in args.pop("arg", [])]
+        if any(value is None for _, value in run_args):
+            raise ValueError("arg must be name=value")
         batches = request.app.apsis.get_batches(
             before,
             min(limit, MAX_BATCH_PAGE_SIZE),
@@ -654,8 +663,10 @@ async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
             states=[to_state(s) for s in args.pop("state", [])],
             user=_pop_arg(args, "user"),
             run_id=_pop_arg(args, "run_id"),
+            args=run_args,
             since=None if since is None else ora.Time(since),
             until=None if until is None else ora.Time(until),
+            ascending=order == "asc",
         )
     except (ValueError, OverflowError) as exc:
         return error(str(exc), 400)
