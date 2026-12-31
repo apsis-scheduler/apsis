@@ -645,8 +645,19 @@ async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
         limit = BATCH_PAGE_SIZE if limit is None else int(limit)
         if limit < 1:
             raise ValueError("limit must be positive")
-        batches = request.app.apsis.get_batches(before, min(limit, MAX_BATCH_PAGE_SIZE))
-    except ValueError as exc:
+        since = _pop_arg(args, "since")
+        until = _pop_arg(args, "until")
+        batches = request.app.apsis.get_batches(
+            before,
+            min(limit, MAX_BATCH_PAGE_SIZE),
+            jobs=args.pop("job", []),
+            states=[to_state(s) for s in args.pop("state", [])],
+            user=_pop_arg(args, "user"),
+            run_id=_pop_arg(args, "run_id"),
+            since=None if since is None else ora.Time(since),
+            until=None if until is None else ora.Time(until),
+        )
+    except (ValueError, OverflowError) as exc:
         return error(str(exc), 400)
     return response_json(batches)
 

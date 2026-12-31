@@ -202,7 +202,9 @@ class Client:
         query = {**(query or {}), **kw_query}
         query = "&".join(
             str(k) if v is NO_ARG else f"{k}={quote(str(v))}"
-            for k, v in query.items()
+            for k, values in query.items()
+            # a list repeats its param
+            for v in (values if isinstance(values, list) else [values])
             if v is not None
         )
         scheme, netloc, base_path, _, _ = urlsplit(self.__base)
@@ -509,11 +511,32 @@ class Client:
         """Returns a rerun batch, with just the runs changed since an `as_of` if `since` is one."""
         return self.__get("/api/v1/rerun_batches", batch_id, since=since)
 
-    def get_rerun_batches(self, before: str, *, limit: int | None = None) -> dict:
+    def get_rerun_batches(
+        self,
+        before: str,
+        *,
+        limit: int | None = None,
+        job: list[str] | None = None,
+        state: list[str] | None = None,
+        user: str | None = None,
+        run_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+    ) -> dict:
         """
         Returns rerun batches numbered below `before`, newest first, and if there are more.
         """
-        return self.__get("/api/v1/rerun_batches", before=before, limit=limit)
+        return self.__get(
+            "/api/v1/rerun_batches",
+            before=before,
+            limit=limit,
+            job=job,
+            state=state,
+            user=user,
+            run_id=run_id,
+            since=since,
+            until=until,
+        )
 
     def cancel_rerun_batch(self, batch_id: str) -> list[str]:
         """
