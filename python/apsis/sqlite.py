@@ -918,9 +918,10 @@ SUMMARY_BATCH_TIME_SQL = "json_extract(payload, '$.run_summary.rerun_batch.time'
 SUMMARY_BATCH_START_SQL = f"{SUMMARY_BATCH_TIME_SQL} IS NOT NULL"
 SUMMARY_RUN_NUMBER_SQL = "CAST(substr(run_id, 2) AS INTEGER)"
 
-# who started a batch and from which run, written the same as idx_run_summary_batch_start
+# who started a batch, from which run and its args, written the same as idx_run_summary_batch_start
 SUMMARY_BATCH_USER_SQL = "json_extract(payload, '$.run_summary.rerun_batch.user')"
 SUMMARY_BATCH_RUN_ID_SQL = "json_extract(payload, '$.run_summary.rerun_batch.run_id')"
+SUMMARY_BATCH_ARGS_SQL = "json_extract(payload, '$.run_summary.rerun_batch.args')"
 
 # batch id, state and job of a run summary, written the same as idx_run_summary_batch_member
 SUMMARY_BATCH_ID_SQL = "json_extract(payload, '$.run_summary.rerun_batch.id')"
@@ -952,6 +953,7 @@ class RunSummaryDB:
             sa.text(SUMMARY_BATCH_USER_SQL),
             sa.text(SUMMARY_BATCH_TIME_SQL),
             sa.text(SUMMARY_BATCH_RUN_ID_SQL),
+            sa.text(SUMMARY_BATCH_ARGS_SQL),
             sqlite_where=sa.text(SUMMARY_BATCH_START_SQL),
         ),
         # the runs of each batch, with states and jobs so counting and filtering them reads no rows
@@ -1042,22 +1044,39 @@ class RunSummaryDB:
         states: Sequence[State] = (),
         user: str | None = None,
         run_id: str | None = None,
+        args: Sequence[tuple[str, str]] = (),
         since: ora.Time | None = None,
         until: ora.Time | None = None,
+        ascending: bool = False,
     ) -> list[str]:
-        """Returns first run summaries of the `limit` newest matching batches below `before`."""
+        """Returns first run summaries of the `limit` newest, or oldest, matching batches."""
         params: dict[str, int | str] = {"before": before, "limit": limit}
         where = ""
         # stored times are utc text, which sorts by time since + comes before . and the digits
         for name, condition, value in (
             ("user", f"{SUMMARY_BATCH_USER_SQL} =", user),
-            ("run_id", f"{SUMMARY_BATCH_RUN_ID_SQL} =", run_id),
             ("since", f"{SUMMARY_BATCH_TIME_SQL} >=", since),
             ("until", f"{SUMMARY_BATCH_TIME_SQL} <", until),
         ):
             if value is not None:
                 where += f" AND {condition} :{name}"
                 params[name] = str(value)
+
+        if run_id is not None:
+            # started from the run, or the one batch the run's own summary says it is in
+            where += f""" AND ({SUMMARY_BATCH_RUN_ID_SQL} = :run_id OR {SUMMARY_RUN_NUMBER_SQL} = (
+                SELECT CAST(substr({SUMMARY_BATCH_ID_SQL}, 2) AS INTEGER)
+                FROM run_summary WHERE run_id = :run_id
+            ))"""
+            params["run_id"] = run_id
+
+        # names are compared as keys and never put in a json path
+        # sqlite checks a scalar subquery before it looks up the run, unlike exists
+        for i, (name, value) in enumerate(args):
+            where += f""" AND :value{i} = (
+                SELECT value FROM json_each({SUMMARY_BATCH_ARGS_SQL}) WHERE key = :arg{i}
+            )"""
+            params |= {f"arg{i}": name, f"value{i}": value}
 
         # conditions that one run of the batch meets together
         member = [f"instr({SUMMARY_JOB_ID_SQL}, :job{i}) > 0" for i in range(len(jobs))]
@@ -1081,7 +1100,7 @@ class RunSummaryDB:
                   SELECT 1 FROM runs
                   WHERE runs.rowid = CAST(substr(run_summary.run_id, 2) AS INTEGER)
               )
-            ORDER BY {SUMMARY_RUN_NUMBER_SQL} DESC
+            ORDER BY {SUMMARY_RUN_NUMBER_SQL} {"ASC" if ascending else "DESC"}
             LIMIT :limit
         """)
         with self.__engine.begin() as conn:

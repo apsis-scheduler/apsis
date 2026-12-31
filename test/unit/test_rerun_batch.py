@@ -572,9 +572,12 @@ async def test_get_batches(tmp_path: Path) -> None:
     second = await _create(apsis, b, "not-succeeded")
     await apsis.skip(apsis.run_store.get(second.run_ids[1])[1])
     third = await _create(apsis, c, "not-succeeded")
+    # an arg whose name and value would break a json path or a quoted string
+    odd = ('a."b"[0]$%', "c'\\d/é=%")
     # the oldest batch is outside the lookback and the middle one changed last
-    for batch, age in ((first, 90000), (second, 0)):
+    for batch, age, date in ((first, 90000, "1"), (second, 0, "2")):
         _, run = apsis.run_store.get(batch.run_ids[0])
+        run.meta["rerun_batch"]["args"] = dict([odd, ("date", date)])
         run.timestamp = ora.now() - age
         apsis.run_store.update(run, run.timestamp)
 
@@ -594,6 +597,11 @@ async def test_get_batches(tmp_path: Path) -> None:
     for filters, expected in (
         ({"user": "alice"}, [first]),
         ({"run_id": b.run_id}, [second]),
+        # a run that is in the batch and isn't its first
+        ({"run_id": second.run_ids[1]}, [second]),
+        ({"args": [odd]}, [second, first]),
+        ({"args": [odd, ("date", "1")]}, [first]),
+        ({"since": middle, "ascending": True}, [second, third]),
         ({"since": middle}, [third, second]),
         ({"until": middle}, [first]),
         ({"states": [State.skipped]}, [second, first]),
@@ -623,19 +631,26 @@ async def test_get_batches(tmp_path: Path) -> None:
                 "state": ["failure"],
                 "user": ["alice"],
                 "run_id": ["r1"],
+                "arg": ["date=1", "note=a=b"],
                 "since": ["2026-01-01T00:00:00Z"],
+                "order": ["asc"],
             },
             {
                 "jobs": ["load", "prices"],
                 "states": [State.failure],
                 "user": "alice",
                 "run_id": "r1",
+                "args": [("date", "1"), ("note", "a=b")],
                 "since": ora.Time("2026-01-01T00:00:00Z"),
+                "ascending": True,
             },
         ),
         ({"limit": ["0"]}, None),
         ({"state": ["failed"]}, None),
         ({"until": ["yesterday"]}, None),
+        ({"arg": ["date"]}, None),
+        ({"order": ["up"]}, None),
+        ({"order": ["asc"], "before": ["b1"]}, None),
     ],
 )
 @pytest.mark.asyncio
@@ -651,5 +666,6 @@ async def test_rerun_batches_query(query: dict[str, list[str]], filters: dict | 
     response = await api.rerun_batches(SimpleNamespace(args=RequestParameters(query), app=app))
 
     assert response.status == (400 if filters is None else 200)
-    unset = {"jobs": [], "states": [], "user": None, "run_id": None, "since": None, "until": None}
+    unset = {"jobs": [], "states": [], "user": None, "run_id": None, "args": []}
+    unset |= {"since": None, "until": None, "ascending": False}
     assert asked == ([] if filters is None else [(None, 50, unset | filters)])
