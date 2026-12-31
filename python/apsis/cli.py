@@ -144,8 +144,9 @@ def main():
             limit=args.limit,
             job=args.job,
             state=args.state,
+            arg=args.arg,
             user=args.user,
-            run_id=args.from_run,
+            run_id=args.run,
             since=args.since,
             until=args.until,
         )
@@ -154,8 +155,9 @@ def main():
             options = [
                 *(("--job", j) for j in args.job),
                 *(("--state", s) for s in args.state),
+                *(("--arg", a) for a in args.arg),
                 ("--user", args.user),
-                ("--from-run", args.from_run),
+                ("--run", args.run),
                 ("--since", args.since),
                 ("--until", args.until),
                 ("--limit", args.limit),
@@ -191,7 +193,16 @@ def main():
         help="list batches with a run in STATE, the same run as --job, repeatable",
     )
     cmd.add_argument("--user", metavar="NAME", help="list batches started by NAME")
-    cmd.add_argument("--from-run", metavar="RUN-ID", help="list batches started from RUN-ID")
+    cmd.add_argument(
+        "--arg",
+        metavar="NAME=VALUE",
+        action="append",
+        default=[],
+        help="list batches started from a run with arg NAME equal to VALUE, repeatable",
+    )
+    cmd.add_argument(
+        "--run", metavar="RUN-ID", help="list batches that have RUN-ID or were started from it"
+    )
     cmd.add_argument(
         "--since",
         metavar="TIME",
