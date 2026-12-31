@@ -193,6 +193,9 @@ response = {
 
 - `batches` are newest first.  With `before`, they are the ones with a number
   below that of BATCH-ID, which need not name a batch.
+- `order` is optional, `desc` if not given.  With `asc`, `batches` are the oldest
+  that match, oldest first, `more` is true if there are newer ones, and `before`
+  isn't allowed.  With `since`, this reads the batches that follow a time.
 - `run_id`, `job_id`, and `args` are of the run the batch was started from, and
   `counts` counts the batch's runs by state.
 - `planned` and `creating` are as in a read of the batch below.
@@ -207,21 +210,24 @@ of those given.  `before` and `more` page through the filtered list.
 | `job=TEXT` | one of its runs is of a job whose ID contains TEXT |
 | `state=STATE` | one of its runs is in STATE |
 | `user=USER` | USER started it |
-| `run_id=RUN-ID` | it was started from RUN-ID |
+| `run_id=RUN-ID` | RUN-ID is one of its runs, or it was started from RUN-ID |
+| `arg=NAME=VALUE` | the run it was started from has the arg NAME with VALUE |
 | `since=TIME`, `until=TIME` | it was started at or after `since` and before `until` |
 
 `job` and `state` may be given more than once.  One run of the batch has to have
 a job ID that contains every `job`, matching case, and be in one of the states,
-so `job=load&state=failure` finds the batches where such a job failed.
+so `job=load&state=failure` finds the batches where such a job failed.  `arg`
+may be given more than once too, and the run has to have every one.
 
 A malformed BATCH-ID, a `limit` that isn't a positive integer, an unknown STATE,
-or a TIME that isn't a time with a zone is a 400.
+a TIME that isn't a time with a zone, an `arg` without `=`, another `order`, or
+`before` with `order=asc` is a 400.
 
 `apsis batches` prints the newest of these, and takes `--before BATCH-ID`,
 `--limit N`, `--format json|yaml`, and for the filters `--job TEXT`,
-`--state STATE`, `--user NAME`, `--from-run RUN-ID`, `--since TIME`, and
-`--until TIME`.  A TIME there is one time in any form `apsis runs --times`
-takes, so `09:00:00` means today.
+`--state STATE`, `--arg NAME=VALUE`, `--user NAME`, `--run RUN-ID`,
+`--since TIME`, and `--until TIME`.  A TIME there is one time in any form
+`apsis runs --times` takes, so `09:00:00` means today.
 
 ### Read a rerun batch
 
