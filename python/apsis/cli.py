@@ -133,10 +133,34 @@ def main():
 
     # --- command batches ---------------------------------------------
 
+    def parse_bound_arg(string: str) -> str:
+        # one time is the start of an open span
+        start, _ = parse_times_arg(f"{string}..")
+        return str(start)
+
     def cmd_batches(client: apsis.service.client.Client, args: argparse.Namespace) -> None:
-        reply = client.get_rerun_batches(args.before, limit=args.limit)
+        reply = client.get_rerun_batches(
+            args.before,
+            limit=args.limit,
+            job=args.job,
+            state=args.state,
+            user=args.user,
+            run_id=args.from_run,
+            since=args.since,
+            until=args.until,
+        )
         if args.format is None:
-            apsis.cmdline.print_rerun_batches(reply, con, limit=args.limit)
+            # what to give again to view older batches
+            options = [
+                *(("--job", j) for j in args.job),
+                *(("--state", s) for s in args.state),
+                ("--user", args.user),
+                ("--from-run", args.from_run),
+                ("--since", args.since),
+                ("--until", args.until),
+                ("--limit", args.limit),
+            ]
+            apsis.cmdline.print_rerun_batches(reply, con, options=options)
         else:
             dump_format(reply, args.format)
 
@@ -151,6 +175,35 @@ def main():
         help="list batches older than BATCH-ID",
     )
     cmd.add_argument("--limit", metavar="N", type=int, help="list at most N batches")
+    cmd.add_argument(
+        "--job",
+        metavar="TEXT",
+        action="append",
+        default=[],
+        help="list batches with a run of a job whose ID contains TEXT, repeatable",
+    )
+    cmd.add_argument(
+        "--state",
+        metavar="STATE",
+        action="append",
+        default=[],
+        choices=[r.name for r in State],
+        help="list batches with a run in STATE, the same run as --job, repeatable",
+    )
+    cmd.add_argument("--user", metavar="NAME", help="list batches started by NAME")
+    cmd.add_argument("--from-run", metavar="RUN-ID", help="list batches started from RUN-ID")
+    cmd.add_argument(
+        "--since",
+        metavar="TIME",
+        type=parse_bound_arg,
+        help="list batches started at or after TIME, in a form runs --times takes",
+    )
+    cmd.add_argument(
+        "--until",
+        metavar="TIME",
+        type=parse_bound_arg,
+        help="list batches started before TIME, in a form runs --times takes",
+    )
     add_dump_format_option(cmd)
 
     # --- command: skip -----------------------------------------------

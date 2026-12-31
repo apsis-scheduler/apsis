@@ -914,12 +914,21 @@ class RunDB:
 SUMMARY_BATCH_SQL = "json_extract(payload, '$.run_summary.rerun_batch')"
 
 # only the first run of a batch has a time, and its number is the batch's
-SUMMARY_BATCH_START_SQL = "json_extract(payload, '$.run_summary.rerun_batch.time') IS NOT NULL"
+SUMMARY_BATCH_TIME_SQL = "json_extract(payload, '$.run_summary.rerun_batch.time')"
+SUMMARY_BATCH_START_SQL = f"{SUMMARY_BATCH_TIME_SQL} IS NOT NULL"
 SUMMARY_RUN_NUMBER_SQL = "CAST(substr(run_id, 2) AS INTEGER)"
 
-# batch id and state of a run summary, written the same as idx_run_summary_batch_member
+# who started a batch and from which run, written the same as idx_run_summary_batch_start
+SUMMARY_BATCH_USER_SQL = "json_extract(payload, '$.run_summary.rerun_batch.user')"
+SUMMARY_BATCH_RUN_ID_SQL = "json_extract(payload, '$.run_summary.rerun_batch.run_id')"
+
+# batch id, state and job of a run summary, written the same as idx_run_summary_batch_member
 SUMMARY_BATCH_ID_SQL = "json_extract(payload, '$.run_summary.rerun_batch.id')"
 SUMMARY_STATE_SQL = "json_extract(payload, '$.run_summary.state')"
+SUMMARY_JOB_ID_SQL = "json_extract(payload, '$.run_summary.job_id')"
+
+# picks the runs of one batch, the first condition being the index's so that sqlite can use it
+SUMMARY_BATCH_MEMBER_SQL = f"{SUMMARY_BATCH_SQL} IS NOT NULL AND {SUMMARY_BATCH_ID_SQL}"
 
 # indexes that rerun batch queries name
 BATCH_INDEXES = {"idx_run_summary_batch_start", "idx_run_summary_batch_member"}
@@ -936,18 +945,22 @@ class RunSummaryDB:
         # this is benchmarked to improve full query time by 1.5x and allows streaming sorted rows before the query
         # completes
         sa.Index("idx_timestamp", "timestamp"),
-        # just the first run of each batch, so a page of batches reads only its own
+        # just the first run of each batch, with what the list filters batches by
         sa.Index(
             "idx_run_summary_batch_start",
             sa.text(SUMMARY_RUN_NUMBER_SQL),
+            sa.text(SUMMARY_BATCH_USER_SQL),
+            sa.text(SUMMARY_BATCH_TIME_SQL),
+            sa.text(SUMMARY_BATCH_RUN_ID_SQL),
             sqlite_where=sa.text(SUMMARY_BATCH_START_SQL),
         ),
-        # the runs of each batch, with their states so counting them reads no rows
+        # the runs of each batch, with states and jobs so counting and filtering them reads no rows
         sa.Index(
             "idx_run_summary_batch_member",
             sa.text(SUMMARY_BATCH_ID_SQL),
             "timestamp",
             sa.text(SUMMARY_STATE_SQL),
+            sa.text(SUMMARY_JOB_ID_SQL),
             sqlite_where=sa.text(f"{SUMMARY_BATCH_SQL} IS NOT NULL"),
         ),
     )
@@ -1020,13 +1033,50 @@ class RunSummaryDB:
             if count < SUMMARY_PAGE_SIZE:
                 break
 
-    def query_batch_starts(self, before: int, limit: int) -> list[str]:
-        """Returns first run summaries of the `limit` newest batches numbered below `before`."""
+    def query_batch_starts(
+        self,
+        before: int,
+        limit: int,
+        *,
+        jobs: Sequence[str] = (),
+        states: Sequence[State] = (),
+        user: str | None = None,
+        run_id: str | None = None,
+        since: ora.Time | None = None,
+        until: ora.Time | None = None,
+    ) -> list[str]:
+        """Returns first run summaries of the `limit` newest matching batches below `before`."""
+        params: dict[str, int | str] = {"before": before, "limit": limit}
+        where = ""
+        # stored times are utc text, which sorts by time since + comes before . and the digits
+        for name, condition, value in (
+            ("user", f"{SUMMARY_BATCH_USER_SQL} =", user),
+            ("run_id", f"{SUMMARY_BATCH_RUN_ID_SQL} =", run_id),
+            ("since", f"{SUMMARY_BATCH_TIME_SQL} >=", since),
+            ("until", f"{SUMMARY_BATCH_TIME_SQL} <", until),
+        ):
+            if value is not None:
+                where += f" AND {condition} :{name}"
+                params[name] = str(value)
+
+        # conditions that one run of the batch meets together
+        member = [f"instr({SUMMARY_JOB_ID_SQL}, :job{i}) > 0" for i in range(len(jobs))]
+        params |= {f"job{i}": j for i, j in enumerate(jobs)}
+        if states:
+            member.append(f"{SUMMARY_STATE_SQL} IN (SELECT value FROM json_each(:states))")
+            params["states"] = json.dumps([s.name for s in states])
+        if member:
+            where += f""" AND EXISTS (
+                SELECT 1 FROM run_summary AS member INDEXED BY idx_run_summary_batch_member
+                WHERE {SUMMARY_BATCH_MEMBER_SQL} = 'b' || CAST(substr(run_summary.run_id, 2) AS INTEGER)
+                  AND {" AND ".join(member)}
+            )"""
+
         # archiving removes runs but keeps their summaries, so skip batches whose first run is gone
         stmt = sa.text(f"""
             SELECT payload
             FROM run_summary INDEXED BY idx_run_summary_batch_start
-            WHERE {SUMMARY_BATCH_START_SQL} AND {SUMMARY_RUN_NUMBER_SQL} < :before
+            WHERE {SUMMARY_BATCH_START_SQL} AND {SUMMARY_RUN_NUMBER_SQL} < :before {where}
               AND EXISTS (
                   SELECT 1 FROM runs
                   WHERE runs.rowid = CAST(substr(run_summary.run_id, 2) AS INTEGER)
@@ -1035,16 +1085,15 @@ class RunSummaryDB:
             LIMIT :limit
         """)
         with self.__engine.begin() as conn:
-            return [p for (p,) in conn.execute(stmt, {"before": before, "limit": limit})]
+            return [p for (p,) in conn.execute(stmt, params)]
 
     def __query_batch(
         self, column: str, batch_id: str, clause: str = "", params: tuple = ()
     ) -> list[str]:
         """Returns `column` of each run of rerun batch `batch_id` that `clause` keeps."""
-        # the first condition is the index's, so that sqlite can use it
         rows = self.__connection.connection.execute(
             f"SELECT {column} FROM run_summary INDEXED BY idx_run_summary_batch_member"
-            f" WHERE {SUMMARY_BATCH_SQL} IS NOT NULL AND {SUMMARY_BATCH_ID_SQL} = ? {clause}",
+            f" WHERE {SUMMARY_BATCH_MEMBER_SQL} = ? {clause}",
             (batch_id, *params),
         )
         return [v for (v,) in rows]

@@ -43,9 +43,17 @@ export function getDownstreamUrl(run_id) {
   return getUrl('runs', run_id, 'downstream')
 }
 
-export function getRerunBatchesUrl(before) {
+/**
+ * Returns the URL of the newest rerun batches, or of those older than `before`.
+ *
+ * @param {string} [before] - a batch ID
+ * @param {Array<Array<string>>} filters - `[param, value]` pairs
+ * @returns {URL}
+ */
+export function getRerunBatchesUrl(before, filters) {
   const url = getUrl('rerun_batches')
-  url.search = before === undefined ? '' : '?before=' + encodeURIComponent(before)
+  const params = before === undefined ? filters : [...filters, ['before', before]]
+  url.search = params.map(([param, value]) => param + '=' + encodeURIComponent(value)).join('&')
   return url
 }
 
