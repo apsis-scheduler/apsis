@@ -153,6 +153,7 @@ class TaskGroup:
                     del self.__tasks[key]
 
         task.add_done_callback(done)
+        return task
 
     async def cancel(self, key):
         await cancel_task(self.__tasks[key], key, self.__log)

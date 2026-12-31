@@ -10,7 +10,7 @@ import ora
 from ora import now, Time
 import re
 import shlex
-from typing import TYPE_CHECKING, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Iterable, Iterator
 
 import ujson
 
@@ -537,7 +537,7 @@ class RunStore:
         self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
 
     # FIXME: Remove timestamp.
-    def update(self, run, timestamp):
+    def update(self, run: Run, timestamp: Time, *, publish: bool = True) -> None:
         """
         Called when `run` is changed.
 
@@ -548,8 +548,8 @@ class RunStore:
 
         # Persist the changes, but not for expected runs.
         if not run.expected:
-            self.__run_db.upsert(run)
-            self.__summary_db.upsert(run)
+            # the run and its summary are saved together or not at all
+            self.__run_db.upsert(run, summary_db=self.__summary_db)
             # run is only in expected dict when it was a regularly scheduled run in the in the "scheduled" state
             self.__pop_expected(run.run_id)
 
@@ -560,7 +560,10 @@ class RunStore:
             self.__active_runs.pop(run.run_id, None)
 
         # FIXME: Separate transition() so we don't send this on updates.
-        self.publisher.publish(self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state))
+        if publish:
+            self.publisher.publish(
+                self.Message(run.run_id, run.inst.job_id, run.inst.args, run.state)
+            )
 
     def remove(self, run_id, *, expected=True):
         """
@@ -828,6 +831,11 @@ class RunStore:
         max_rowid = None if cursor is None else run_number(cursor)
         return self.__run_db.page_briefs(job_id, max_rowid=max_rowid, limit=limit)
 
+    def get_newest_unexpected(self, inst: Instance, *, busy: Set[State]) -> Run | None:
+        """Returns the newest run of `inst` that isn't expected, unless one of those is `busy`."""
+        run_id = self.__run_db.get_newest_run_id(inst.job_id, inst.args, busy=busy)
+        return None if run_id is None else self.get(run_id)[1]
+
     def query_page(
         self,
         *,
@@ -908,6 +916,18 @@ class RunStore:
             ]
 
         yield from self.__summary_db.query(min_timestamp=self.__min_timestamp())
+
+    def batch_start_summaries(self, before: int, limit: int, **filters: Any) -> list[str]:
+        """Returns summary messages of the first runs of rerun batches, with no lookback."""
+        return self.__summary_db.query_batch_starts(before, limit, **filters)
+
+    def batch_run_ids(self, batch_id: str, since: Time | None = None) -> list[str]:
+        """Returns a rerun batch's run IDs changed at or after `since`, by number, with no lookback."""
+        return self.__summary_db.query_batch_run_ids(batch_id, since)
+
+    def batch_states(self, batch_id: str) -> list[str]:
+        """Returns the state of each run of a rerun batch, with no lookback."""
+        return self.__summary_db.query_batch_states(batch_id)
 
     def expected_summaries(self, job_ids: frozenset[str]) -> list[str]:
         """

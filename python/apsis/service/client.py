@@ -202,7 +202,9 @@ class Client:
         query = {**(query or {}), **kw_query}
         query = "&".join(
             str(k) if v is NO_ARG else f"{k}={quote(str(v))}"
-            for k, v in query.items()
+            for k, values in query.items()
+            # a list repeats its param
+            for v in (values if isinstance(values, list) else [values])
             if v is not None
         )
         scheme, netloc, base_path, _, _ = urlsplit(self.__base)
@@ -485,6 +487,64 @@ class Client:
     def rerun(self, run_id):
         (run,) = self.__post("/api/v1/runs", run_id, "rerun", data={})["runs"].values()
         return run
+
+    def rerun_batch(
+        self,
+        run_id: str,
+        choice: str,
+        *,
+        include: list[dict] | None = None,
+        rerun_root: bool = True,
+    ) -> dict:
+        """
+        Reruns `run_id` and its downstream instances as one rerun batch.
+
+        :param include:
+          The only downstream instances that may be rerun, each with `job_id`
+          and `args`, or `None` for all.
+        """
+        data = {"downstream": choice, "rerun_root": rerun_root}
+        data |= nkey("include", include)
+        return self.__post("/api/v1/runs", run_id, "rerun", data=data)
+
+    def get_rerun_batch(self, batch_id: str, *, since: str | None = None) -> dict:
+        """Returns a rerun batch, with just the runs changed since an `as_of` if `since` is one."""
+        return self.__get("/api/v1/rerun_batches", batch_id, since=since)
+
+    def get_rerun_batches(
+        self,
+        before: str,
+        *,
+        limit: int | None = None,
+        job: list[str] | None = None,
+        state: list[str] | None = None,
+        arg: list[str] | None = None,
+        user: str | None = None,
+        run_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+    ) -> dict:
+        """
+        Returns rerun batches numbered below `before`, newest first, and if there are more.
+        """
+        return self.__get(
+            "/api/v1/rerun_batches",
+            before=before,
+            limit=limit,
+            job=job,
+            state=state,
+            arg=arg,
+            user=user,
+            run_id=run_id,
+            since=since,
+            until=until,
+        )
+
+    def cancel_rerun_batch(self, batch_id: str) -> list[str]:
+        """
+        Skips the scheduled and waiting runs of a rerun batch and returns their IDs.
+        """
+        return self.__post("/api/v1/rerun_batches", batch_id, "cancel")["run_ids"]
 
     def __schedule(self, time, job_spec, *, count=None, stop_time=None):
         time = "now" if time == "now" else str(Time(time))

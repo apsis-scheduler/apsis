@@ -46,8 +46,8 @@ def _needs(job_id: str) -> LeftOut:
     return LeftOut("needs-parent", _inst(job_id))
 
 
-def _left_out(nodes: list[Node], choice: str) -> dict:
-    left_out = get_left_out(nodes, choice)
+def _left_out(nodes: list[Node], choice: str, excluded: tuple[str, ...] = ()) -> dict:
+    left_out = get_left_out(nodes, choice, {_inst(j) for j in excluded})
     return {i.job_id: l for i, l in left_out.items()}
 
 
@@ -61,6 +61,8 @@ def test_rules_for_instances_that_did_not_succeed():
         # the older run is the unfinished one
         _node("busy", "running", "failure"),
         _node("after_busy", "error", parents=("busy",)),
+        _node("dropped", "failure"),
+        _node("after_dropped", "skipped", parents=("dropped",)),
         _node("never", "failure", rerun="never"),
         _node("after_never", "error", parents=("never",)),
         _node("after_after_never", "error", parents=("after_never",)),
@@ -68,11 +70,14 @@ def test_rules_for_instances_that_did_not_succeed():
     expected = {
         "done": LeftOut("succeeded"),
         "busy": LeftOut("in-flight"),
+        "dropped": LeftOut("excluded"),
+        "after_dropped": _needs("dropped"),
         "never": LeftOut("never"),
         "after_never": _needs("never"),
         "after_after_never": _needs("after_never"),
     }
-    assert _left_out(nodes, "not-succeeded") == expected
+    # the root is rerun even if named in the exclusions
+    assert _left_out(nodes, "not-succeeded", ("root", "dropped")) == expected
 
 
 def test_rules_for_everything() -> None:

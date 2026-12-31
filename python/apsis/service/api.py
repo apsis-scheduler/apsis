@@ -5,6 +5,7 @@ import logging
 import ora
 import re
 import sanic
+from sanic.exceptions import InvalidUsage
 import time
 import ujson
 from urllib.parse import unquote, parse_qs
@@ -12,6 +13,7 @@ import websockets
 
 from . import messages
 from .summary import (
+    _parse_arg,
     make_summary_predicate,
     parse_summary_scope,
     send_scoped_init,
@@ -34,9 +36,12 @@ from apsis.lib.api import (
 )
 import apsis.lib.itr
 from apsis.lib.timing import Timer
+from apsis.lib.json import check_schema
 from apsis.lib.parse import parse_duration
 from apsis.lib.sys import to_signal
 from apsis.states import to_state
+from ..downstream import CHOICES
+from ..exc import SchemaError
 from ..jobs import JOB_RUNS_SUFFIX, jso_to_job
 from ..run_window import WindowUnavailable
 from ..runs import Instance, RunError, run_number
@@ -55,6 +60,10 @@ PAGE_SIZE = 200
 
 # largest cursor sqlite can bind as a signed 64 bit int
 MAX_CURSOR = 2**63 - 1
+
+# rerun batches per page, if not asked for and at most
+BATCH_PAGE_SIZE = 50
+MAX_BATCH_PAGE_SIZE = 200
 
 
 def _pop_arg(args, name: str) -> str | None:
@@ -480,6 +489,33 @@ async def run_start(request, run_id):
     return response_json({})
 
 
+def _parse_rerun_batch(body: dict) -> tuple[str, set[Instance] | None, bool]:
+    """Returns the choice, included instances, and whether to rerun the run of a batch request."""
+    with check_schema(body) as pop:
+        choice = pop("downstream")
+        include = pop("include", default=None)
+        rerun_root = pop("rerun_root", default=True)
+        if choice not in CHOICES:
+            raise ValueError(f"unknown downstream choice: {choice}")
+        if not isinstance(rerun_root, bool):
+            raise ValueError("rerun_root must be a boolean")
+        # a null include is rejected rather than rerunning everything
+        if "include" in body:
+            if not (
+                isinstance(include, list)
+                and all(
+                    isinstance(i, dict)
+                    and i.keys() == {"job_id", "args"}
+                    and isinstance(i["job_id"], str)
+                    and isinstance(i["args"], dict)
+                    for i in include
+                )
+            ):
+                raise ValueError("include must be a list of objects with job_id and args")
+            include = {Instance(i["job_id"], i["args"]) for i in include}
+        return choice, include, rerun_root
+
+
 @API.route("/runs/<run_id>/rerun", methods={"POST"})
 async def run_rerun(request, run_id):
     state = request.app.apsis
@@ -487,10 +523,34 @@ async def run_rerun(request, run_id):
         _, run = state.run_store.get(run_id)
     except LookupError:
         return error(f"unknown run {run_id}", 404)
-    new_run = await state.rerun(run, user=request.ctx.user)
+
+    try:
+        body = request.json if request.body else {}
+    except InvalidUsage:
+        body = None
+    if not isinstance(body, dict):
+        return error("request body must be a JSON object", 400)
+    user, batch = request.ctx.user, None
+    try:
+        if "downstream" in body:
+            choice, include, rerun_root = _parse_rerun_batch(body)
+            batch = await state.rerun_batch(
+                run, choice, include=include, rerun_root=rerun_root, user=user
+            )
+            _, new_run = state.run_store.get(batch.run_ids[0])
+        else:
+            new_run = await state.rerun(run, user=user)
+    except (SchemaError, RunError) as exc:
+        return error(str(exc), 400)
     jso = runs_to_jso(request.app, ora.now(), [new_run])
     # Let UIs know to show the new run.
     jso["show_run_id"] = new_run.run_id
+    if batch is not None:
+        jso["rerun_batch"] = {
+            "id": batch.batch_id,
+            "planned": batch.planned,
+            "creating": state.is_creating(batch.batch_id),
+        }
     return response_json(jso)
 
 
@@ -552,6 +612,65 @@ async def run_mark(request, run_id, state):
         log.error("error", exc_info=True)
         raise
     return response_json({})
+
+
+@API.route("/rerun_batches", methods={"GET"})
+async def rerun_batches(request: sanic.Request) -> sanic.HTTPResponse:
+    args = request.args.copy()
+    try:
+        before = _pop_arg(args, "before")
+        limit = _pop_arg(args, "limit")
+        limit = BATCH_PAGE_SIZE if limit is None else int(limit)
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        since = _pop_arg(args, "since")
+        until = _pop_arg(args, "until")
+        order = _pop_arg(args, "order")
+        if order not in (None, "desc", "asc"):
+            raise ValueError(f"invalid order: {order}")
+        if order == "asc" and before is not None:
+            raise ValueError("before is not allowed with order=asc")
+        run_args = [_parse_arg(a) for a in args.pop("arg", [])]
+        if any(value is None for _, value in run_args):
+            raise ValueError("arg must be name=value")
+        batches = request.app.apsis.get_batches(
+            before,
+            min(limit, MAX_BATCH_PAGE_SIZE),
+            jobs=args.pop("job", []),
+            states=[to_state(s) for s in args.pop("state", [])],
+            user=_pop_arg(args, "user"),
+            run_id=_pop_arg(args, "run_id"),
+            args=run_args,
+            since=None if since is None else ora.Time(since),
+            until=None if until is None else ora.Time(until),
+            ascending=order == "asc",
+        )
+    except (ValueError, OverflowError) as exc:
+        return error(str(exc), 400)
+    return response_json(batches)
+
+
+@API.route("/rerun_batches/<batch_id>", methods={"GET"})
+async def rerun_batch(request: sanic.Request, batch_id: str) -> sanic.HTTPResponse:
+    try:
+        since = _pop_arg(request.args.copy(), "since")
+        since = None if since is None else ora.Time(since)
+    except (ValueError, OverflowError) as exc:
+        return error(f"invalid since: {exc}", 400)
+    try:
+        batch = request.app.apsis.get_batch(batch_id, since)
+    except LookupError:
+        return error(f"unknown rerun batch {batch_id}", 404)
+    return response_json(batch)
+
+
+@API.route("/rerun_batches/<batch_id>/cancel", methods={"POST"})
+async def rerun_batch_cancel(request: sanic.Request, batch_id: str) -> sanic.HTTPResponse:
+    try:
+        run_ids = await request.app.apsis.cancel_batch(batch_id, user=request.ctx.user)
+    except LookupError:
+        return error(f"unknown rerun batch {batch_id}", 404)
+    return response_json({"run_ids": run_ids})
 
 
 @API.route("/runs/<run_id>/dependencies")
