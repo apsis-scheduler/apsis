@@ -230,6 +230,41 @@ class Tree:
         }
 
 
+def exclude_jobs(tree: dict, job_ids: Set[str]) -> dict:
+    """Returns a downstream `tree` from the API without `job_ids` and all that's below them."""
+
+    def to_inst(jso: dict) -> Instance:
+        return Instance(jso["job_id"], jso["args"])
+
+    dependents = defaultdict(list)
+    for node in tree["instances"]:
+        for parent in node["parents"]:
+            dependents[to_inst(parent)].append(to_inst(node))
+
+    # the excluded instance above each instance below one
+    above = {}
+    pending = [(to_inst(n), to_inst(n)) for n in tree["instances"] if n["job_id"] in job_ids]
+    while pending:
+        inst, top = pending.pop()
+        for dependent in dependents[inst]:
+            if dependent not in above:
+                above[dependent] = top
+                pending.append((dependent, top))
+
+    def leave_out(node: dict) -> dict:
+        choices = node["choices"]
+        if node["job_id"] in job_ids:
+            choices = dict.fromkeys(choices, _choice_to_jso(LeftOut("excluded")))
+        elif (top := above.get(to_inst(node))) is not None:
+            needs = _choice_to_jso(LeftOut("needs-parent", top))
+            choices = {c: needs if v["included"] else v for c, v in choices.items()}
+        return node | {"choices": choices}
+
+    instances = [leave_out(n) for n in tree["instances"]]
+    counts = {c: sum(n["choices"][c]["included"] for n in instances) for c in tree["counts"]}
+    return tree | {"instances": instances, "counts": counts}
+
+
 def _instance_to_jso(inst: Instance) -> dict:
     return {"job_id": inst.job_id, "args": inst.args}
 

@@ -4,8 +4,10 @@ Tests rerunning a run and its downstream instances as one rerun batch.
 
 from contextlib import closing
 from ora import Time
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import time
 from typing import Any
 
@@ -253,3 +255,61 @@ def test_without_the_batch_indexes() -> None:
         assert client.post(url).status_code == 200
         tree = svc.client.get_run_downstream(source)
         assert [n["job_id"] for n in tree["instances"]] == ["child"]
+
+
+# -------------------------------------------------------------------------------
+
+
+def test_cli_rerun_batch() -> None:
+    never = {"type": "const", "value": False}
+    jobs = [_job("source"), _job("child", "source", conds=[never]), _job("done", "source")]
+    with _service(jobs) as svc:
+        child, done = _schedule(svc, "child"), _schedule(svc, "done")
+        svc.client.skip(child)
+        svc.client.skip(done)
+        source = _schedule(svc, "source")
+        svc.wait_run(source)
+        rerun = ("rerun", source, "--downstream", "not-succeeded")
+
+        code, out = svc.run_apsis_cmd(*rerun, "--dry-run")
+        summary = "2 of 2 dependents would be rerun with not-succeeded, 2 with everything"
+        assert (code, out.decode().splitlines()[-1]) == (0, summary)
+        tree = svc.run_apsis_json(*rerun, "--dry-run")
+        assert tree == svc.client.get_run_downstream(source)
+        # a dry run creates no runs
+        assert list(svc.client.get_job_runs("child")) == [child]
+
+        batch = svc.run_apsis_json(*rerun, "--downstream-only", "--yes")
+        _read_created(svc, batch["id"])
+        (new_child,) = set(svc.client.get_job_runs("child")) - {child}
+        (new_done,) = set(svc.client.get_job_runs("done")) - {done}
+        svc.wait_run(new_done)
+        assert list(svc.client.get_job_runs("source")) == [source]
+
+        code, out = svc.run_apsis_cmd("batch", batch["id"])
+        assert code == 0
+        assert f"[|] {new_child} child(date={DATE}) waiting" in out.decode().splitlines()
+        # the server takes what the command line asks for the newest with
+        assert [b["id"] for b in svc.run_apsis_json("batches")["batches"]] == [batch["id"]]
+        # --yes means nothing without --cancel, and only a terminal can be asked
+        for flag in ("--yes", "--cancel"):
+            code, _ = svc.run_apsis_cmd("batch", batch["id"], flag, stdin=subprocess.DEVNULL)
+            assert code == 2
+        # the question counts only the scheduled and waiting runs
+        terminal, stdin = os.openpty()
+        os.write(terminal, b"n\n")
+        code, out = svc.run_apsis_cmd("batch", batch["id"], "--cancel", stdin=stdin)
+        os.close(terminal)
+        os.close(stdin)
+        question = f"skip 1 scheduled and waiting runs of rerun batch {batch['id']}? [y/n] (n): "
+        assert (code, out.decode().splitlines()[-1]) == (1, question)
+        for last in ("skipped 1 run", "no runs to skip"):
+            code, out = svc.run_apsis_cmd("batch", batch["id"], "--cancel", "--yes")
+            assert (code, out.decode().splitlines()[-1]) == (0, last)
+
+        # several runs at once are plain reruns
+        code, out = svc.run_apsis_cmd("rerun", source, new_child)
+        new = set(svc.client.get_job_runs("source")) | set(svc.client.get_job_runs("child"))
+        new -= {source, child, new_child}
+        assert (code, len(new)) == (0, 2)
+        assert all(f"run {r} " in out.decode() for r in new)

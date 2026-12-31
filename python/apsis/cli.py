@@ -7,11 +7,14 @@ import asyncio
 import logging
 from ora import now, Time
 import random
+import rich.console
+import rich.prompt
 import sys
 import ujson
 import yaml
 
 import apsis.cmdline
+import apsis.downstream
 import apsis.jobs
 import apsis.lib.argparse
 import apsis.lib.itr
@@ -43,6 +46,15 @@ def main():
             ujson.dump(obj, sys.stdout, indent=2)
         elif format == "yaml":
             yaml.dump(obj, sys.stdout)
+
+    def confirm(question: str, console: rich.console.Console) -> None:
+        """Asks `question` and exits unless the answer is yes."""
+        try:
+            yes = rich.prompt.Confirm.ask(question, console=console, default=False)
+        except (KeyboardInterrupt, EOFError):
+            yes = False
+        if not yes:
+            raise SystemExit(1)
 
     # -------------------------------------------------------------
     # top-level argument parser
@@ -80,6 +92,128 @@ def main():
         default=False,
         help="treat CMD as shell code (concatenated)",
     )
+
+    # --- command batch -----------------------------------------------
+
+    def cmd_batch(client: apsis.service.client.Client, args: argparse.Namespace) -> None:
+        if args.yes and not args.cancel:
+            parser.error("--yes needs --cancel")
+        if args.cancel and not (args.yes or sys.stdin.isatty()):
+            parser.error("--cancel needs --yes when not on a terminal")
+        batch = client.get_rerun_batch(args.batch_id)
+        if args.format is not None and not args.cancel:
+            dump_format(batch, args.format)
+            return
+        # keep stdout for the formatted output alone
+        tree_con = con if args.format is None else apsis.cmdline.get_console(stderr=True)
+        apsis.cmdline.print_batch_tree(batch, tree_con)
+        if not args.cancel:
+            return
+        if not args.yes:
+            count = sum(batch["counts"].get(s, 0) for s in ("scheduled", "waiting"))
+            question = f"skip {count} scheduled and waiting runs of rerun batch {batch['id']}?"
+            confirm(question, tree_con)
+        run_ids = client.cancel_rerun_batch(args.batch_id)
+        if args.format is not None:
+            dump_format({"run_ids": run_ids}, args.format)
+            return
+        noun = "run" if len(run_ids) == 1 else "runs"
+        skipped = f"skipped {len(run_ids)} {noun}" if run_ids else "no runs to skip"
+        con.print(skipped, soft_wrap=True)
+
+    cmd = parser.add_command("batch", cmd_batch, description="Shows or cancels a rerun batch.")
+    cmd.add_argument("batch_id", metavar="BATCH-ID")
+    cmd.add_argument(
+        "--cancel", action="store_true", help="skip the batch's scheduled and waiting runs"
+    )
+    cmd.add_argument("--yes", action="store_true", help="don't ask before cancelling")
+    add_dump_format_option(cmd)
+
+    # --- command batches ---------------------------------------------
+
+    def parse_bound_arg(string: str) -> str:
+        # one time is the start of an open span
+        start, _ = parse_times_arg(f"{string}..")
+        return str(start)
+
+    def cmd_batches(client: apsis.service.client.Client, args: argparse.Namespace) -> None:
+        reply = client.get_rerun_batches(
+            args.before,
+            limit=args.limit,
+            job=args.job,
+            state=args.state,
+            arg=args.arg,
+            user=args.user,
+            run_id=args.run,
+            since=args.since,
+            until=args.until,
+        )
+        if args.format is None:
+            # what to give again to view older batches
+            options = [
+                *(("--job", j) for j in args.job),
+                *(("--state", s) for s in args.state),
+                *(("--arg", a) for a in args.arg),
+                ("--user", args.user),
+                ("--run", args.run),
+                ("--since", args.since),
+                ("--until", args.until),
+                ("--limit", args.limit),
+            ]
+            apsis.cmdline.print_rerun_batches(reply, con, options=options)
+        else:
+            dump_format(reply, args.format)
+
+    cmd = parser.add_command(
+        "batches", cmd_batches, description="Lists rerun batches, newest first."
+    )
+    cmd.add_argument(
+        "--before",
+        metavar="BATCH-ID",
+        # no batch has a number this high
+        default="b999999999999999999",
+        help="list batches older than BATCH-ID",
+    )
+    cmd.add_argument("--limit", metavar="N", type=int, help="list at most N batches")
+    cmd.add_argument(
+        "--job",
+        metavar="TEXT",
+        action="append",
+        default=[],
+        help="list batches with a run of a job whose ID contains TEXT, repeatable",
+    )
+    cmd.add_argument(
+        "--state",
+        metavar="STATE",
+        action="append",
+        default=[],
+        choices=[r.name for r in State],
+        help="list batches with a run in STATE, the same run as --job, repeatable",
+    )
+    cmd.add_argument("--user", metavar="NAME", help="list batches started by NAME")
+    cmd.add_argument(
+        "--arg",
+        metavar="NAME=VALUE",
+        action="append",
+        default=[],
+        help="list batches started from a run with arg NAME equal to VALUE, repeatable",
+    )
+    cmd.add_argument(
+        "--run", metavar="RUN-ID", help="list batches that have RUN-ID or were started from it"
+    )
+    cmd.add_argument(
+        "--since",
+        metavar="TIME",
+        type=parse_bound_arg,
+        help="list batches started at or after TIME, in a form runs --times takes",
+    )
+    cmd.add_argument(
+        "--until",
+        metavar="TIME",
+        type=parse_bound_arg,
+        help="list batches started before TIME, in a form runs --times takes",
+    )
+    add_dump_format_option(cmd)
 
     # --- command: skip -----------------------------------------------
 
@@ -177,6 +311,54 @@ def main():
     # --- command: rerun ----------------------------------------------
 
     def cmd_rerun(client, args):
+        if args.downstream is not None:
+            if len(args.run_id) > 1:
+                parser.error("--downstream takes one RUN-ID")
+            if args.dry_run and (args.yes or args.downstream_only):
+                parser.error("--dry-run can't be used with --yes or --downstream-only")
+            if not (args.dry_run or args.yes or sys.stdin.isatty()):
+                parser.error("--downstream needs --yes when not on a terminal")
+            (run_id,) = args.run_id
+            tree = client.get_run_downstream(run_id)
+            if args.exclude:
+                jobs = set(args.exclude)
+                if unknown := jobs - {n["job_id"] for n in tree["instances"]}:
+                    names = ", ".join(sorted(j or '""' for j in unknown))
+                    parser.error(f"--exclude names no dependent of {run_id}: {names}")
+                tree = apsis.downstream.exclude_jobs(tree, jobs)
+            if args.dry_run:
+                if args.format is None:
+                    apsis.cmdline.print_downstream(tree, args.downstream, con)
+                else:
+                    dump_format(tree, args.format)
+                return
+
+            # keep stdout for the formatted output alone
+            tree_con = con if args.format is None else apsis.cmdline.get_console(stderr=True)
+            apsis.cmdline.print_downstream(tree, args.downstream, tree_con)
+            if not args.yes:
+                root = "" if args.downstream_only else "the run and "
+                count = tree["counts"][args.downstream]
+                noun = "dependent" if count == 1 else "dependents"
+                confirm(f"rerun {root}{count} {noun}?", tree_con)
+            # nothing downstream that the printed tree left out gets rerun
+            include = [
+                {"job_id": n["job_id"], "args": n["args"]}
+                for n in tree["instances"]
+                if n["choices"][args.downstream]["included"]
+            ]
+            batch = client.rerun_batch(
+                run_id, args.downstream, include=include, rerun_root=not args.downstream_only
+            )["rerun_batch"]
+            if args.format is None:
+                apsis.cmdline.print_rerun_batch(batch, con)
+            else:
+                dump_format(batch, args.format)
+            return
+        for flag in ("dry_run", "downstream_only", "exclude", "yes"):
+            if getattr(args, flag):
+                parser.error(f"--{flag.replace('_', '-')} needs --downstream")
+
         runs = [client.rerun(r) for r in args.run_id]
         for run in runs:
             if args.format is None:
@@ -184,8 +366,54 @@ def main():
             else:
                 dump_format(run, args.format)
 
-    cmd = parser.add_command("rerun", cmd_rerun, description="Reruns a failed (or error) run.")
+    class LinesFormatter(apsis.lib.argparse.HelpFormatter):
+        """The usual help formatter, but keeping the line breaks of a help text."""
+
+        def __init__(self, prog: str) -> None:
+            # wide enough for help to start beside the downstream option
+            super().__init__(prog, max_help_position=26)
+
+        def _split_lines(self, text: str, width: int) -> list[str]:
+            return text.splitlines() if "\n" in text else super()._split_lines(text, width)
+
+    cmd = parser.add_command(
+        "rerun",
+        cmd_rerun,
+        description="Reruns a run. With --downstream, also reruns its dependents as one rerun batch.",
+    )
+    cmd.formatter_class = LinesFormatter
     cmd.add_argument("run_id", metavar="RUN-ID ...", nargs="+")
+    cmd.add_argument(
+        "--downstream",
+        metavar="CHOICE",
+        choices=apsis.downstream.CHOICES,
+        help="also rerun dependents, CHOICE is one of\n"
+        "  not-succeeded: those that failed, errored or were skipped\n"
+        "  everything: those, and the ones that succeeded",
+    )
+    cmd.add_argument(
+        "--exclude",
+        metavar="JOBS",
+        action="extend",
+        # job ids may have spaces so only commas separate them
+        # a value with no job is kept as an empty one, which is then refused
+        type=lambda s: [j.strip() for j in s.split(",") if j.strip()] or [""],
+        help="with --downstream, leave out these jobs and everything below them, "
+        "separated by commas",
+    )
+    cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with --downstream, show the tree of dependents without rerunning anything",
+    )
+    cmd.add_argument(
+        "--downstream-only",
+        action="store_true",
+        help="with --downstream, rerun the dependents but not RUN-ID itself",
+    )
+    cmd.add_argument(
+        "--yes", action="store_true", help="with --downstream, don't ask before rerunning"
+    )
     add_dump_format_option(cmd)
 
     # --- command: run ------------------------------------------------

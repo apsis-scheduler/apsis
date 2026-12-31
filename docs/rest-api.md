@@ -115,6 +115,11 @@ asked about with its `job_id` and `args`, the `choice`, `planned`, and once
 creation has run to its end, `changed`.  A run summary of a run in a batch has
 that metadata, except `changed`, in `rerun_batch`.
 
+`apsis rerun RUN-ID --downstream CHOICE` prints the tree, asks to confirm, and
+reruns the instances it shows as included.  `--yes` skips the question,
+`--downstream-only` leaves RUN-ID out, and `--exclude JOBS`, job IDs separated by
+commas, leaves out those jobs and everything below them in the tree.
+
 ### Rerun a run with changes
 
 See "Rerun with changes" in the config docs for who may do this and what the new
@@ -212,6 +217,12 @@ A malformed BATCH-ID, a `limit` that isn't a positive integer, an unknown STATE,
 a TIME that isn't a time with a zone, an `arg` without `=`, another `order`, or
 `before` with `order=asc` is a 400.
 
+`apsis batches` prints the newest of these, and takes `--before BATCH-ID`,
+`--limit N`, `--format json|yaml`, and for the filters `--job TEXT`,
+`--state STATE`, `--arg NAME=VALUE`, `--user NAME`, `--run RUN-ID`,
+`--since TIME`, and `--until TIME`.  A TIME there is one time in any form
+`apsis runs --times` takes, so `09:00:00` means today.
+
 ### Read a rerun batch
 
 To read a rerun batch:
@@ -287,6 +298,11 @@ response = {"run_ids": ["RUN-ID", ...]}
 - A batch that is still being created is a 400, and none of its runs are
   skipped.
 - A BATCH-ID that doesn't name a rerun batch is a 404.
+
+`apsis batch BATCH-ID` prints the batch as a tree, saying if it is being created
+or was cut off.  With `--cancel` it then asks to confirm and skips the runs, and
+`--yes` skips the question.  `--format json|yaml` writes the batch as data, or
+with `--cancel` the cancel's reply.
 
 ### Downstream tree of a run
 
@@ -367,3 +383,5 @@ Each CHOICE says whether a rerun with that choice includes the instance:
 - `needs-parent`: `parent` isn't being rerun
 
 `counts` is the number of `instances` each choice includes.
+
+`apsis rerun RUN-ID --downstream CHOICE --dry-run` prints the tree.

@@ -211,9 +211,9 @@ A job without `rerun` takes the `rerun.job_default` value from the
 the job API show the value that applies.  The setting doesn't limit rerunning a
 single run, or the run you name in a rerun with downstream runs.
 
-A rerun of RUN-ID through the API with `downstream` set to `CHOICE` reruns it
-together with the runs downstream of it, as one rerun batch.  Rerun batches need a database that
-``scripts/migrate-db.py`` has migrated.  The request answers as soon as the batch
+`apsis rerun RUN-ID \--downstream CHOICE` reruns a run together with the runs
+downstream of it, as one rerun batch.  Rerun batches need a database that
+``scripts/migrate-db.py`` has migrated.  The command answers as soon as the batch
 has its ID, and Apsis creates the rest of its runs after that.  If Apsis stops
 before it has made them all, the runs made are complete and the rest aren't made.
 Where a run in the batch depends on an instance that is also in the batch, a
@@ -225,7 +225,9 @@ waits on its pinned dependencies first and then on its other conditions in the
 order listed.  A pinned wait has no time limit, and `waiting.max_time` is counted
 from when the last one passes.  A retry of a run in a batch stays in the batch.
 Instances in a dependency cycle are left out of a batch and can be rerun one at a
-time.
+time.  `apsis batches` lists batches, and `apsis batch BATCH-ID` shows one, and
+with `\--cancel` skips its runs that are still scheduled or waiting, once the
+batch has been created.
 
 `CHOICE` says which instances downstream of RUN-ID are rerun.
 
