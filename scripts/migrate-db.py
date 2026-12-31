@@ -11,6 +11,7 @@ from pathlib import Path
 
 from apsis.sqlite import (
     SCHEDULE_TIME_SQL,
+    SUMMARY_BATCH_ARGS_SQL,
     SUMMARY_BATCH_ID_SQL,
     SUMMARY_BATCH_RUN_ID_SQL,
     SUMMARY_BATCH_SQL,
@@ -233,7 +234,8 @@ def migrate_2_12_0(db: SqliteDB) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_run_summary_batch_start"
         f" ON run_summary ({SUMMARY_RUN_NUMBER_SQL}, {SUMMARY_BATCH_USER_SQL},"
-        f" {SUMMARY_BATCH_TIME_SQL}, {SUMMARY_BATCH_RUN_ID_SQL}) WHERE {SUMMARY_BATCH_START_SQL}"
+        f" {SUMMARY_BATCH_TIME_SQL}, {SUMMARY_BATCH_RUN_ID_SQL}, {SUMMARY_BATCH_ARGS_SQL})"
+        f" WHERE {SUMMARY_BATCH_START_SQL}"
     )
     log.info("created idx_run_summary_batch_start")
     conn.execute(
