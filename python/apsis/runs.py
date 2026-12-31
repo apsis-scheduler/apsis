@@ -10,7 +10,7 @@ import ora
 from ora import now, Time
 import re
 import shlex
-from typing import TYPE_CHECKING, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Iterable, Iterator
 
 import ujson
 
@@ -915,9 +915,9 @@ class RunStore:
 
         yield from self.__summary_db.query(min_timestamp=self.__min_timestamp())
 
-    def batch_start_summaries(self, before: int, limit: int) -> list[str]:
+    def batch_start_summaries(self, before: int, limit: int, **filters: Any) -> list[str]:
         """Returns summary messages of the first runs of rerun batches, with no lookback."""
-        return self.__summary_db.query_batch_starts(before, limit)
+        return self.__summary_db.query_batch_starts(before, limit, **filters)
 
     def batch_run_ids(self, batch_id: str, since: Time | None = None) -> list[str]:
         """Returns a rerun batch's run IDs changed at or after `since`, by number, with no lookback."""

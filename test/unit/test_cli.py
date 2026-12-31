@@ -308,6 +308,21 @@ def test_batch_cancel_counts_the_skipped_runs(
             "run apsis batches --before b7 --limit 1 to view older batches",
         ),
         ([], {"batches": [], "more": False}, "before=b999999999999999999", "No rerun batches."),
+        (
+            [
+                *("--job", "load", "--job", "day prices", "--state", "failure", "--user", "alice"),
+                *("--from-run", "r7", "--since", "2026-01-01T00:00:00Z"),
+                *("--until", "2026-01-02T00:00:00Z"),
+            ],
+            {"batches": [BATCH], "more": True},
+            "before=b999999999999999999&job=load&job=day%20prices&state=failure&user=alice"
+            "&run_id=r7&since=2026-01-01T00%3A00%3A00%2B00%3A00"
+            "&until=2026-01-02T00%3A00%3A00%2B00%3A00",
+            "run apsis batches --before b7 --job load --job 'day prices' --state failure"
+            " --user alice --from-run r7 --since 2026-01-01T00:00:00+00:00"
+            " --until 2026-01-02T00:00:00+00:00"
+            " to view older batches",
+        ),
     ],
 )
 def test_batches(

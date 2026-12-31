@@ -590,6 +590,20 @@ async def test_get_batches(tmp_path: Path) -> None:
     fields = ("id", "user", "time", "run_id", "job_id", "args", "choice", "planned")
     row = {k: header[k] for k in fields} | {"creating": False, "counts": {"skipped": 3}}
     assert older == {"batches": [row], "more": False}
+    middle = ora.Time(page["batches"][1]["time"])
+    for filters, expected in (
+        ({"user": "alice"}, [first]),
+        ({"run_id": b.run_id}, [second]),
+        ({"since": middle}, [third, second]),
+        ({"until": middle}, [first]),
+        ({"states": [State.skipped]}, [second, first]),
+        ({"jobs": ["b"]}, [second, first]),
+        ({"jobs": ["a", "b"]}, []),
+        # one run has to match both
+        ({"jobs": ["b"], "states": [State.skipped, State.failure]}, [first]),
+    ):
+        found = apsis.get_batches(None, 3, **filters)["batches"]
+        assert [x["id"] for x in found] == [x.batch_id for x in expected], filters
     with pytest.raises(ValueError, match="invalid before: b01"):
         apsis.get_batches("b01", 1)
     # a page is still filled past a batch whose first run is archived
@@ -600,24 +614,42 @@ async def test_get_batches(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "query, limit",
+    "query, filters",
     [
-        ({}, 50),
-        ({"limit": "0"}, None),
+        ({}, {}),
+        (
+            {
+                "job": ["load", "prices"],
+                "state": ["failure"],
+                "user": ["alice"],
+                "run_id": ["r1"],
+                "since": ["2026-01-01T00:00:00Z"],
+            },
+            {
+                "jobs": ["load", "prices"],
+                "states": [State.failure],
+                "user": "alice",
+                "run_id": "r1",
+                "since": ora.Time("2026-01-01T00:00:00Z"),
+            },
+        ),
+        ({"limit": ["0"]}, None),
+        ({"state": ["failed"]}, None),
+        ({"until": ["yesterday"]}, None),
     ],
 )
 @pytest.mark.asyncio
-async def test_rerun_batches_query(query: dict[str, str], limit: int | None) -> None:
+async def test_rerun_batches_query(query: dict[str, list[str]], filters: dict | None) -> None:
     asked = []
 
-    def get_batches(before: str | None, limit: int) -> dict:
-        asked.append((before, limit))
+    def get_batches(before: str | None, limit: int, **filters: Any) -> dict:
+        asked.append((before, limit, filters))
         return {}
 
-    args = RequestParameters({k: [v] for k, v in query.items()})
     app = SimpleNamespace(apsis=SimpleNamespace(get_batches=get_batches))
 
-    response = await api.rerun_batches(SimpleNamespace(args=args, app=app))
+    response = await api.rerun_batches(SimpleNamespace(args=RequestParameters(query), app=app))
 
-    assert response.status == (400 if limit is None else 200)
-    assert asked == ([] if limit is None else [(query.get("before"), limit)])
+    assert response.status == (400 if filters is None else 200)
+    unset = {"jobs": [], "states": [], "user": None, "run_id": None, "since": None, "until": None}
+    assert asked == ([] if filters is None else [(None, 50, unset | filters)])

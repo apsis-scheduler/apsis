@@ -198,10 +198,30 @@ response = {
 - `planned` and `creating` are as in a read of the batch below.
 - `limit` is optional, 50 if not given and at most 200.  `more` is true if there
   are still older batches.
-- A malformed BATCH-ID, or a `limit` that isn't a positive integer, is a 400.
+
+These optional params filter the list, and a batch is listed when it matches all
+of those given.  `before` and `more` page through the filtered list.
+
+| Param | Matches a batch when |
+|---|---|
+| `job=TEXT` | one of its runs is of a job whose ID contains TEXT |
+| `state=STATE` | one of its runs is in STATE |
+| `user=USER` | USER started it |
+| `run_id=RUN-ID` | it was started from RUN-ID |
+| `since=TIME`, `until=TIME` | it was started at or after `since` and before `until` |
+
+`job` and `state` may be given more than once.  One run of the batch has to have
+a job ID that contains every `job`, matching case, and be in one of the states,
+so `job=load&state=failure` finds the batches where such a job failed.
+
+A malformed BATCH-ID, a `limit` that isn't a positive integer, an unknown STATE,
+or a TIME that isn't a time with a zone is a 400.
 
 `apsis batches` prints the newest of these, and takes `--before BATCH-ID`,
-`--limit N`, and `--format json|yaml`.
+`--limit N`, `--format json|yaml`, and for the filters `--job TEXT`,
+`--state STATE`, `--user NAME`, `--from-run RUN-ID`, `--since TIME`, and
+`--until TIME`.  A TIME there is one time in any form `apsis runs --times`
+takes, so `09:00:00` means today.
 
 ### Read a rerun batch
 
