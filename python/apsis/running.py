@@ -19,6 +19,7 @@ from apsis.program.base import (
     ProgramSuccess,
     ProgramUpdate,
 )
+from apsis.rerun_changes import META_KEY
 from apsis.runs import Run
 from apsis.states import State
 
@@ -106,6 +107,8 @@ async def _schedule_retry(apsis: "Apsis", run: Run, retry: dict, time: Time) -> 
     if batch is not None:
         # a retry stays in the batch, without the header the first run has
         meta["rerun_batch"] = {"id": batch["id"]}
+    if META_KEY in run.meta:
+        meta[META_KEY] = run.meta[META_KEY]
     try:
         new_run = await apsis.rerun(run, time=time, meta=meta, pins=get_pins(run.conds))
     except Exception:

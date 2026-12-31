@@ -1,6 +1,7 @@
 import logging
 import math
 from pathlib import Path
+import re
 import warnings
 from ruamel.yaml import YAML
 
@@ -82,6 +83,31 @@ def check(cfg, base_path: Path):
             set_cfg(cfg, path, default)
         elif not math.isfinite(duration):
             raise ValueError(f"{path} must be finite: {duration}")
+
+    changes = get_cfg(cfg, "rerun.changes", None) or {}
+    if not isinstance(changes, dict):
+        raise ValueError("rerun.changes must be a mapping")
+    set_cfg(cfg, "rerun.changes", changes)
+    users = changes.get("users")
+    if users is not None and not (
+        isinstance(users, list) and all(isinstance(u, str) for u in users)
+    ):
+        raise ValueError("rerun.changes.users must be a list of strings")
+    if not isinstance(changes.get("command"), bool | None):
+        raise ValueError("rerun.changes.command must be a boolean")
+    env = changes.get("env") or {}
+    if not isinstance(env, dict):
+        raise ValueError("rerun.changes.env must be a mapping")
+    env_path, env_pattern = env.get("path"), env.get("pattern")
+    if (env_path is None) != (env_pattern is None):
+        raise ValueError("rerun.changes.env needs both path and pattern or neither")
+    if env_pattern is not None:
+        if not (isinstance(env_path, str) and env_path.count("{env}") == 1):
+            raise ValueError("rerun.changes.env.path must be a string with one {env}")
+        try:
+            re.compile(env_pattern)
+        except (TypeError, re.error) as exc:
+            raise ValueError(f"rerun.changes.env.pattern doesn't compile: {exc}") from exc
 
     _check_duration("waiting.max_time")
     _check_duration("procstar.agent.connection.start_timeout")
