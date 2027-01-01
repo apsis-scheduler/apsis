@@ -1,6 +1,4 @@
-import { sum } from 'lodash'
-
-const KEY = 'apsis.runsList.columnWidths'
+import { map, sum } from 'lodash'
 
 // default pixel widths, where "arg" covers the column of every single arg
 const DEFAULT_WIDTHS = {
@@ -15,6 +13,10 @@ const DEFAULT_WIDTHS = {
   elapsed: 90,
   stop: 150,
   operations: 110,
+  batch: 100,
+  started: 150,
+  by: 100,
+  states: 220,
 }
 
 export const MIN_WIDTH = 40
@@ -25,11 +27,12 @@ export const STRETCH_MIN_WIDTH = 120
 /**
  * Loads saved column widths, or none if storage is unavailable or invalid.
  *
+ * @param {string} key - the storage name of one table's widths
  * @returns {Object<string, number>} widths by column name
  */
-export function loadWidths() {
+export function loadWidths(key) {
   try {
-    return JSON.parse(localStorage.getItem(KEY)) || {}
+    return JSON.parse(localStorage.getItem(key)) || {}
   } catch (e) {
     return {}
   }
@@ -38,11 +41,12 @@ export function loadWidths() {
 /**
  * Saves column widths, ignoring storage errors.
  *
+ * @param {string} key - the storage name of one table's widths
  * @param {Object<string, number>} widths - widths by column name
  */
-export function saveWidths(widths) {
+export function saveWidths(key, widths) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(widths))
+    localStorage.setItem(key, JSON.stringify(widths))
   } catch (e) {
     // storage is full or disabled
   }
@@ -95,4 +99,95 @@ export function savedWidth(width, others, box) {
  */
 export function dragWidth(start, dx) {
   return Math.max(MIN_WIDTH, Math.round(start + dx))
+}
+
+/**
+ * Returns the mixin which sizes the columns of a component's `ColumnsTable`.
+ *
+ * The component has `columns`, an array of `{name, cls, label}`.
+ *
+ * @param {string} key - the storage name of the table's widths
+ * @returns {Object} a Vue mixin
+ */
+export function columnsMixin(key) {
+  return {
+    data() {
+      return {
+        widths: loadWidths(key),
+        // width of the box the table sits in, zero until measured
+        boxWidth: 0,
+      }
+    },
+
+    computed: {
+      layout() {
+        return layoutColumns(map(this.columns, 'name'), this.widths, this.boxWidth)
+      },
+    },
+
+    mounted() {
+      // the box resizes with the window and when a scrollbar comes or goes
+      this.boxObserver = new ResizeObserver(entries => { this.boxWidth = entries[0].contentRect.width })
+      this.boxObserver.observe(this.$refs.box)
+    },
+
+    beforeDestroy() {
+      this.boxObserver.disconnect()
+    },
+
+    methods: {
+      colWidth(column) {
+        return columnWidth(this.widths, column)
+      },
+
+      // sizes the dom while dragging so rows don't rerender then saves the width on release
+      startResize(column, index, event) {
+        const table = this.$refs.table
+        const cols = table.querySelector('colgroup').children
+        const handle = event.currentTarget
+        const x = event.clientX
+        const names = map(this.columns, 'name')
+        // a column starts from the width it is drawn at
+        const start = Math.round(this.layout.cols[index] || handle.parentElement.offsetWidth || this.colWidth(column))
+        const others = sum(names.map(this.colWidth)) - this.colWidth(column)
+        const draw = layout => {
+          table.style.width = layout.width + 'px'
+          table.style.minWidth = layout.stretching ? '100%' : ''
+          layout.cols.forEach((width, i) => { cols[i].style.width = width === null ? '' : width + 'px' })
+        }
+        let width = start
+        // the width to save, which draws the column as wide as it was dragged
+        const saved = () => savedWidth(width, others, this.boxWidth)
+        const move = e => {
+          width = dragWidth(start, e.clientX - x)
+          // the other columns share the rest of the box
+          draw(layoutColumns(names, {...this.widths, [column]: saved()}, this.boxWidth))
+        }
+        const up = () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', up)
+          table.classList.remove('resizing')
+          handle.classList.remove('active')
+          if (width !== start) {
+            // keeps widths other tabs saved
+            this.widths = {...loadWidths(key), [column]: saved()}
+            saveWidths(key, this.widths)
+          }
+          else
+            draw(this.layout)
+        }
+        table.classList.add('resizing')
+        handle.classList.add('active')
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', up)
+      },
+
+      resetWidth(column) {
+        const widths = loadWidths(key)
+        delete widths[column]
+        this.widths = widths
+        saveWidths(key, widths)
+      },
+    },
+  }
 }

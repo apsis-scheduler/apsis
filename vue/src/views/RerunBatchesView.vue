@@ -2,15 +2,7 @@
 div
   h1 Batches
 
-  //- a field the runs page has too sits where that page has it
   div.controls
-    div
-      .label Started by:
-      WordsInput(v-model="user")
-      HelpButton
-        p Syntax: <b>username</b>
-        p Show only batches which this user started.
-
     div
       .label Keywords:
       WordsInput(v-model="keywords")
@@ -19,25 +11,50 @@ div
         p Show only batches with a run whose job ID contains each <b>keyword</b>.
 
     div
+      .label Run Args:
+      WordsInput(v-model="args")
+      HelpButton
+        p Syntax: <b>arg=value arg=value&hellip;</b>
+        p Show only batches started from a run with each <b>arg</b> set to its <b>value</b>.
+
+    div
+      .label States:
+      StatesSelect(:key="queryKey" v-model="states")
+
+    div
+      .label Started by:
+      WordsInput(v-model="user")
+      HelpButton
+        p Syntax: <b>username</b>
+        p Show only batches which this user started.
+
+    div
       .label Run:
       WordsInput(v-model="runId")
       HelpButton
         p Syntax: <b>run ID</b>
         p Show only batches which have this run or were started from it.
 
-    div
-      .label Run Args:
-      WordsInput(v-model="args")
+    div(style="grid-template-columns: 5em auto 1em")
+      .label Time:
+      div(style="display: flex; height: 100%;")
+        button(
+          style="padding: 0 4px; border-top-right-radius: 0; border-bottom-right-radius: 0;"
+          :disabled="!hasEarlier"
+          @click="earlier"
+        )
+          TriangleIcon(direction="left")
+        TimeInput(:value="time" @input="setTime")
+        button(
+          style="padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0;"
+          :disabled="!hasLater"
+          @click="later"
+        )
+          TriangleIcon(direction="right")
       HelpButton
-        p Syntax: <b>arg=value arg=value&hellip;</b>
-        p Show only batches started from a run which has all run args <b>arg</b> set to corresponding <b>value</b>.
+        p Show batches started at or before this time. <b>Now</b> follows the newest.
 
     div
-      .label States:
-      StatesSelect(:key="queryKey" v-model="states")
-
-    //- starts a row without a blank field before it, which would show on a narrow screen
-    div(style="grid-column-start: 1")
       .label Show:
       DropList.counts(
         :key="queryKey"
@@ -46,29 +63,6 @@ div
       )
         div(v-for="count in COUNTS")
           div {{ count }} batches
-
-    div
-      .label Time:
-      div(style="display: flex; height: 100%;")
-        button(
-          style="padding: 0 4px; border-top-right-radius: 0; border-bottom-right-radius: 0;"
-          :disabled="!more || noStates"
-          @click="earlier"
-        )
-          TriangleIcon(direction="left")
-        TimeInput(:value="time" @input="setTime")
-        button(
-          style="padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0;"
-          :disabled="time === 'now' || noStates"
-          @click="later"
-        )
-          TriangleIcon(direction="right")
-      HelpButton
-        p Show the batches started at or before this time, newest first.
-        p <b>Now</b> follows the newest batches.
-        p Specify another date and/or time. The arrows move backward or forward in time.
-
-    div &nbsp;
 
     div
       .label Order:
@@ -88,49 +82,50 @@ div
         span(style="justify-self: end") {{ showing[1] }}
       div &nbsp;
 
-  div(v-if="batches === null") Loading batches.
-  div(v-else-if="batches.length === 0 && filters.length === 0 && time === 'now'") No rerun batches.
-  div(v-else-if="rows.length === 0") No batches match.
-  table.widetable(v-else)
-    thead
-      tr
-        th Batch
-        th Job
-        th Started
-        th By
-        th States
-    tbody
-      tr(v-for="batch in rows" :key="batch.id")
-        td: router-link.run-link(
-          :to="{ name: 'rerun-batch', params: { batch_id: batch.id } }"
-        ) {{ batch.id }}
-        td: div.wrap-job
-          Job(:job-id="batch.job_id")
-          | {{ ' ' }}
-          RunArgs(
-            :args="batch.args"
-            clickable
-            :selected="selected"
-            @click="toggle"
-          )
-        td: Timestamp(:time="batch.time")
-        td: span.user(@click="user = [batch.user]") {{ batch.user }}
-        td
-          .counts.row-centered
-            span.row-centered(v-for="state in sortStates(Object.keys(batch.counts))" :key="state")
-              | {{ batch.counts[state] }}&nbsp;
-              State(:state="state" name)
-
-  button.older(v-if="more && !noStates" :disabled="loading" @click="showOlder")
-    | {{ loading ? 'Loading...' : 'Show older' }}
+  ColumnsTable(
+    :columns="columns"
+    :layout="layout"
+    pane
+    table-class="widetable"
+    :note="note"
+    :asc="asc"
+    :earlier="hasEarlier ? {} : null"
+    :later="hasLater && batches !== null ? {} : null"
+    @resize="startResize"
+    @reset="resetWidth"
+    @earlier="earlier"
+    @later="later"
+  )
+    tr(v-for="batch in rows" :key="batch.id")
+      td.col-run: router-link.run-link(
+        :to="{ name: 'rerun-batch', params: { batch_id: batch.id } }"
+      ) {{ batch.id }}
+      td.col-job.col-args
+        Job(:job-id="batch.job_id")
+        | {{ ' ' }}
+        RunArgs(
+          :args="batch.args"
+          clickable
+          :selected="selected"
+          @click="toggle"
+        )
+      td.col-start-time: Timestamp(:time="batch.time")
+      td: span.user(@click="user = [batch.user]") {{ batch.user }}
+      td
+        .counts.row-centered
+          span.row-centered(v-for="state in sortStates(Object.keys(batch.counts))" :key="state")
+            | {{ batch.counts[state] }}&nbsp;
+            State(:state="state" name)
 
 </template>
 
 <script>
-import { intersection, isEqual, join, last, pickBy, toPairs, unionBy } from 'lodash'
+import { intersection, isEqual, join, last, pickBy, toPairs } from 'lodash'
 import moment from 'moment-timezone'
 
 import * as api from '@/api'
+import { columnsMixin } from '@/columns'
+import ColumnsTable from '@/components/ColumnsTable'
 import DropList from '@/components/DropList'
 import HelpButton from '@/components/HelpButton'
 import Job from '@/components/Job'
@@ -152,6 +147,14 @@ import { formatTime, parseCompactUTCTime } from '@/time'
 
 // page sizes to pick from, up to the most the server sends
 const COUNTS = [20, 50, 100, 200]
+
+const COLUMNS = [
+  {name: 'batch', cls: 'col-run', label: 'Batch'},
+  {name: 'job', cls: 'col-job', label: 'Job'},
+  {name: 'started', cls: 'col-start-time', label: 'Started'},
+  {name: 'by', cls: 'col-by', label: 'By'},
+  {name: 'states', cls: 'col-state', label: 'States'},
+]
 
 // the runs page's url time with milliseconds, which an arrow's time may have
 const URL_TIME = 'YYYYMMDD[T]HHmmss.SSS[Z]'
@@ -217,7 +220,10 @@ function addMillis(time, ms) {
 export default {
   name: 'RerunBatchesView',
 
+  mixins: [columnsMixin('apsis.batchesList.columnWidths')],
+
   components: {
+    ColumnsTable,
     DropList,
     HelpButton,
     Job,
@@ -234,11 +240,11 @@ export default {
   data() {
     return {
       COUNTS,
+      columns: COLUMNS,
       // the batches read, newest first, null until the first page is read
       batches: null,
       // true while the server has older batches
       more: false,
-      loading: false,
       // changed to make the states and page size boxes again with the values from the url
       queryKey: 0,
       ...urlToFilters(this.$route.query),
@@ -281,6 +287,25 @@ export default {
     // the states box has every state unticked, which the server has no param for
     noStates() {
       return this.states !== null && this.states.length === 0
+    },
+
+    // true if the time can move to older batches
+    hasEarlier() {
+      return this.more && !this.noStates
+    },
+
+    // true if the time can move to newer batches
+    hasLater() {
+      return this.time !== 'now' && !this.noStates
+    },
+
+    // the line shown in place of the rows, null when there are rows
+    note() {
+      if (this.batches === null)
+        return 'Loading batches.'
+      if (this.batches.length === 0 && this.filters.length === 0 && this.time === 'now')
+        return 'No rerun batches.'
+      return this.rows.length === 0 ? 'No batches match.' : null
     },
 
     // the params which have the server filter the list
@@ -389,7 +414,7 @@ export default {
      * @returns {Promise<void>}
      */
     async later() {
-      const url = api.getRerunBatchesUrl(undefined, [
+      const url = api.getRerunBatchesUrl([
         ...this.filters,
         ['limit', this.show],
         ['since', addMillis(this.time, 1)],
@@ -422,7 +447,7 @@ export default {
      */
     async readFirstPage() {
       const page = this.page
-      const url = api.getRerunBatchesUrl(undefined, this.params)
+      const url = api.getRerunBatchesUrl(this.params)
       await this.request(url, {}, ({ batches, more }) => {
         page.unfinished = batches.some(isUnfinished)
         // a page with no batches can't move the cursor on
@@ -433,31 +458,16 @@ export default {
           this.more = hasOlder
         }
         else {
-          // rows pushed off the first page by new batches stay, ones it no longer matches go
+          // older rows fill out a short page, up to the page size, ones it no longer matches go
           const oldest = hasOlder ? number(last(batches)) : -Infinity
-          this.batches = batches.concat(this.batches.filter(batch => number(batch) < oldest))
-          this.more = this.more && hasOlder
+          const merged = batches.concat(this.batches.filter(batch => number(batch) < oldest))
+          this.batches = merged.slice(0, this.show)
+          this.more = hasOlder && (this.more || merged.length >= this.show)
         }
       })
       if (page === this.page)
         this.timer = window.setTimeout(
           this.readFirstPage, page.unfinished ? POLL_INTERVAL : IDLE_POLL_INTERVAL)
-    },
-
-    /**
-     * Reads the next page of older batches.
-     *
-     * @returns {Promise<void>}
-     */
-    async showOlder() {
-      this.loading = true
-      const url = api.getRerunBatchesUrl(last(this.batches).id, this.params)
-      await this.request(url, {}, ({ batches, more }) => {
-        // a reread may have brought some of them in already
-        this.batches = unionBy(this.batches, batches, 'id')
-        this.more = more && batches.length > 0
-      })
-      this.loading = false
     },
   },
 }
@@ -465,11 +475,7 @@ export default {
 
 <style lang="scss" scoped>
 @import '@/styles/controls.scss';
-
-th, td {
-  text-align: left;
-  vertical-align: baseline;
-}
+@import '@/styles/columnsTable.scss';
 
 .user {
   cursor: pointer;
@@ -487,36 +493,5 @@ td .counts {
 // room for 200 batches beside the arrow
 .controls .counts {
   width: 7em;
-}
-
-.older {
-  margin-top: 1rem;
-}
-
-// on a narrow screen the job and the states of a batch go on their own lines
-@media (max-width: 900px) {
-  table, tbody {
-    display: block;
-  }
-
-  thead {
-    display: none;
-  }
-
-  tr {
-    display: flex;
-    flex-wrap: wrap;
-    padding-bottom: 8px;
-  }
-
-  // a cell which starts a line lines up with the batch id
-  table.widetable td {
-    padding-left: 2px;
-  }
-
-  td:nth-child(2), td:nth-child(5) {
-    width: 100%;
-    order: 1;
-  }
 }
 </style>

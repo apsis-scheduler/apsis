@@ -9,6 +9,13 @@ jest.mock('@/summary.js', () => Object.assign(
 
 jest.useFakeTimers()
 
+// jsdom has no resize observer so tests resize the box by hand
+window.ResizeObserver = class {
+  constructor(callback) { this.callback = callback }
+  observe() {}
+  disconnect() {}
+}
+
 Vue.use(Router)
 
 Vue.component('router-link', {
@@ -36,13 +43,14 @@ const page = (batches, more = false) => ({ok: true, status: 200, json: async () 
 const API = 'http://localhost/api/v1/rerun_batches'
 const FIRST = API + '?limit=50'
 
-// the text of each cell of each row, without the tooltips
+// the text of each cell of each batch's row, without the tooltips
 function rows(vm) {
   return Array.from(vm.$el.querySelectorAll('tbody tr'), tr => Array.from(tr.children, td => {
     const cell = td.cloneNode(true)
     cell.querySelectorAll('.tooltiptext').forEach(el => el.remove())
     return cell.textContent.replace(/\s+/g, ' ').trim()
-  }))
+  // the note and spacer rows have one cell
+  })).filter(cells => cells.length > 1)
 }
 
 describe('RerunBatchesView', () => {
@@ -69,7 +77,9 @@ describe('RerunBatchesView', () => {
   const urls = () => fetches.map(f => f.url)
   const lastUrl = () => decodeURIComponent(fetches[fetches.length - 1].url)
   const ids = () => rows(vm).map(cells => cells[0])
-  const button = () => vm.$el.querySelector('button.older')
+  const notes = () => Array.from(vm.$el.querySelectorAll('td.note'), td => td.textContent.trim())
+  // the first cell of every row in the table
+  const lines = () => Array.from(vm.$el.querySelectorAll('tbody tr'), tr => tr.firstChild.textContent.trim())
 
   async function open() {
     vm = new (Vue.extend(RerunBatchesView))({router}).$mount()
@@ -145,12 +155,19 @@ describe('RerunBatchesView', () => {
     expect(urls()).toEqual([FIRST])
     await respond(page([batch('b2'), batch('b1')]))
     expect(ids()).toEqual(['b2', 'b1'])
+
+    // a full page of newer batches pushes the old rows off the list, which then has older ones
+    await advance(15000)
+    const newer = Array.from({length: 50}, (_, i) => batch('b' + (52 - i)))
+    await respond(page(newer, true))
+    expect(ids()).toEqual(newer.map(({id}) => id))
+    expect(lines()).toContain('more earlier rowsEarlier')
   })
 
   it('sends each filter in the panel to the server', async () => {
     expect(Array.from(vm.$el.querySelectorAll('.controls .base'),
       el => el.closest('.controls > div').querySelector('.label').textContent.trim()))
-      .toEqual(['Started by:', 'Keywords:', 'Run:', 'Run Args:', 'Time:', 'Order:'])
+      .toEqual(['Keywords:', 'Run Args:', 'Started by:', 'Run:', 'Time:', 'Order:'])
     await respond(page([batch('b1')]))
     store.setTimeZone('America/New_York')
     fetches = []
@@ -190,7 +207,7 @@ describe('RerunBatchesView', () => {
     expect(store.state.errors.errors.map(e => e.message))
       .toEqual(['fetch ' + sent + ' 400 invalid arg'])
     expect(ids()).toEqual(['b1'])
-    expect(button()).toBe(null)
+    expect(notes()).toEqual([])
 
     // a time which isn't one is said too, and the list goes on as it was
     await type('Time', '2026-02-30')
@@ -308,21 +325,52 @@ describe('RerunBatchesView', () => {
     expect(ids()).toEqual(['b4', 'b1'])
     await advance(15000)
     await respond(page([]))
-    expect(vm.$el.textContent).toContain('No batches match.')
-    expect(button()).toBe(null)
+    expect(notes()).toEqual(['No batches match.'])
   })
 
-  it('shows older batches', async () => {
-    await type('Keywords', 'load')
-    fetches.shift()
-    await respond(page([batch('b40')], true))
-    await click(button())
-    expect(urls()).toEqual([API + '?job=load&limit=50&before=b40'])
-    await respond(page([batch('b30')], true))
-    expect(ids()).toEqual(['b40', 'b30'])
-    // a page with no batches ends it
-    await click(button())
-    await respond(page([], true))
-    expect(button()).toBe(null)
+  it('moves earlier and later from the rows at the ends of the table, which swap with Order', async () => {
+    const at = (id, seconds) => batch(id, {success: 1}, {time: `2026-12-22T18:12:${seconds}+00:00`})
+    const press = name => click(Array.from(vm.$el.querySelectorAll('td.note button'))
+      .find(button => button.textContent === name))
+    await respond(page([at('b2', '20')], true))
+    expect(lines()).toEqual(['', 'b2', 'more earlier rowsEarlier'])
+
+    await press('Earlier')
+    expect(lastUrl()).toBe(API + '?limit=50&until=2026-12-22T18:12:20.000Z')
+    fetches = fetches.slice(-1)
+    await respond(page([at('b1', '10')], true))
+    expect(lines()).toEqual(['', 'more later rowsLater', 'b1', 'more earlier rowsEarlier'])
+    await click(box('Order'))
+    expect(lines()).toEqual(['', 'more earlier rowsEarlier', 'b1', 'more later rowsLater'])
+
+    fetches = []
+    await press('Later')
+    expect(lastUrl()).toBe(API + '?limit=50&since=2026-12-22T18:12:20.000Z&order=asc')
+  })
+
+  it('resizes its columns and saves their widths apart from the runs table', async () => {
+    const RUNS = 'apsis.runsList.columnWidths'
+    const runs = JSON.stringify({job: 500})
+    localStorage.setItem(RUNS, runs)
+    const cols = () => Array.from(vm.$el.querySelectorAll('col'), col => col.style.width)
+    const reopen = async () => {
+      vm.$destroy()
+      await open()
+      // twice the default widths, which fills the box by doubling each
+      vm.boxObserver.callback([{contentRect: {width: 1620}}])
+      await flush()
+    }
+    await reopen()
+    expect(vm.$el.querySelector('div.runlist').classList).toContain('pane')
+    expect(cols()).toEqual(['200px', '480px', '300px', '200px', '440px'])
+
+    vm.$el.querySelector('th.col-job .col-resizer').dispatchEvent(new MouseEvent('mousedown', {clientX: 0}))
+    window.dispatchEvent(new MouseEvent('mousemove', {clientX: 60}))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    expect(JSON.parse(localStorage.getItem('apsis.batchesList.columnWidths'))).toEqual({job: 285})
+    expect(localStorage.getItem(RUNS)).toBe(runs)
+    await reopen()
+    expect(cols()[1]).toBe('540px')
+    localStorage.clear()
   })
 })
