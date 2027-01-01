@@ -298,3 +298,32 @@ describe('rerun panel', () => {
     expect(router.currentRoute.path).toBe('/runs/r2')
   })
 })
+
+describe('rerun panel changes to this run', () => {
+  test('the env and command can be changed, previewed and sent with rerun this run', async () => {
+    const envInput = () => find('.this-run input.env')
+    const type = async (el, value) => {
+      el.value = value
+      el.dispatchEvent(new Event('input'))
+      await flush()
+    }
+    await open(tree({...EMPTY, ...SUCCEEDED}))
+    await respond('/rerun_changes', ok({
+      env: {current: 'stable-1', pattern: 'stable-[0-9]+'},
+      command: {current: 'load'},
+    }))
+    expect([envInput().value, find('.this-run textarea').value]).toEqual(['stable-1', 'load'])
+    expect(find('.this-run .info').getAttribute('aria-label')).toContain('must match stable-[0-9]+.')
+
+    await type(envInput(), 'stable-2')
+    expect(Array.from(find('.changes').querySelectorAll('.value'), el => el.textContent))
+      .toEqual(['stable-1', 'stable-2'])
+    await click(rootBox())
+    expect(find('.this-run').disabled).toBe(true)
+    expect(find('.changes')).toBe(null)
+    await click(rootBox())
+
+    await click(submit())
+    expect(JSON.parse(take('/r1/rerun').options.body)).toEqual({changes: {env: 'stable-2'}})
+  })
+})
