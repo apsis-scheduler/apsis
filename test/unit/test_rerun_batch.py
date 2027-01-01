@@ -137,7 +137,7 @@ def _job_runs(apsis: Apsis, job_id: str) -> set[str]:
 
 def _subscription(apsis: Apsis, job_id: str) -> AbstractContextManager[Any]:
     """Returns a subscription to the changes of runs of `job_id`."""
-    return apsis.run_store.publisher.subscription(predicate=lambda m: m.job_id == job_id)
+    return apsis.run_store.publisher.subscription(Instance(job_id, {}))
 
 
 async def _first_message(apsis: Apsis, job_id: str) -> None:

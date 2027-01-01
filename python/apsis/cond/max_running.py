@@ -120,9 +120,7 @@ class BoundMaxRunning(NonmonotonicRunStoreCondition):
 
     async def wait(self, run_store):
         # Set up a subscription to run transitions matching the job ID and args.
-        with run_store.publisher.subscription(
-            predicate=lambda m: m.job_id == self.__job_id and m.args == self.__args
-        ) as sub:
+        with run_store.publisher.subscription(Instance(self.__job_id, self.__args)) as sub:
             while (result := self.check(run_store)) is False:
                 # Wait until a relevant run transitions, then check again.
                 await anext(sub)

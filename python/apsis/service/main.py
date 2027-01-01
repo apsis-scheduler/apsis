@@ -196,7 +196,8 @@ def serve(cfg, host="127.0.0.1", port=DEFAULT_PORT, debug=False, unix: Path | No
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    loop.set_debug(True)
+    if debug:
+        loop.set_debug(True)
 
     addr = {"host": host, "port": port} if unix is None else {"sock": bind_unix(unix)}
 

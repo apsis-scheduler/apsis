@@ -130,9 +130,7 @@ class Dependency(RunStoreCondition):
         relevant_states = self.exist | self.states if self.exist else self.states
         if self.states & RETRIED_STATES:
             relevant_states |= UNFINISHED_STATES
-        with run_store.publisher.subscription(
-            predicate=lambda m: m.job_id == self.job_id and m.args == self.args
-        ) as sub:
+        with run_store.publisher.subscription(Instance(self.job_id, self.args)) as sub:
             while True:
                 _, runs = run_store.query(
                     job_id=self.job_id, args=self.args, state=relevant_states, limit_lookback=False
@@ -203,9 +201,7 @@ class PinnedDependency(Dependency):
         run_id = self.run_id
         # a run can go through these and move on before the wait wakes
         passing = self.states & UNFINISHED_STATES
-        with run_store.publisher.subscription(
-            predicate=lambda m: m.job_id == self.job_id and m.args == self.args
-        ) as sub:
+        with run_store.publisher.subscription(Instance(self.job_id, self.args)) as sub:
             while True:
                 try:
                     _, run = run_store.get(run_id)
