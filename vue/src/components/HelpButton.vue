@@ -1,12 +1,12 @@
 <template lang="pug">
   .base
     div(
-      @click="show = !show"
+      @click="toggle"
     )
       HelpIcon(
         :color="show ? '#b37' : '#d8d8d8'"
       ).icon
-    .popup(v-if="show")
+    .popup(v-if="show" :class="{ leftward }")
       slot
     //- Full-window underlay to capture clicks outside the droplist.
     #under(
@@ -27,8 +27,21 @@ export default {
   data() {
     return {
       show: false,
+      leftward: false,
     }
-  }
+  },
+
+  methods: {
+    /**
+     * Opens or closes the text, which opens toward the middle of the window.
+     *
+     * @returns {void}
+     */
+    toggle() {
+      this.leftward = this.$el.getBoundingClientRect().left > window.innerWidth / 2
+      this.show = !this.show
+    },
+  },
 }
 </script>
 
@@ -47,8 +60,12 @@ export default {
 
 .popup {
   position: absolute;
-  z-index: 1;
-  max-width: 34em;
+  // above a table's sticky header
+  z-index: 2;
+  box-sizing: border-box;
+  width: 28em;
+  // half the window always fits on the side it opens to
+  max-width: 50vw;
   text-align: left;
   white-space: normal;
 
@@ -59,6 +76,11 @@ export default {
 
   font-size: 90%;
   line-height: normal;
+
+  // moved over by its own width, so that a scroll box around the button doesn't clip it
+  &.leftward {
+    transform: translateX(calc(-100% + 1em));
+  }
 }
 
 #under {

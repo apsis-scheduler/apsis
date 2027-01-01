@@ -1,0 +1,74 @@
+@import 'src/styles/vars.scss';
+
+// the look of the table ColumnsTable draws, over that of .widetable
+table.runlist {
+  table-layout: fixed;
+
+  &.resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  th {
+    position: relative;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    text-align: left;
+  }
+
+  td {
+    overflow-wrap: break-word;
+  }
+
+  .col-job a {
+    white-space: normal;
+  }
+
+  .col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 8px;
+    height: 100%;
+    cursor: col-resize;
+    // faint line so the resize edge shows before hovering
+    border-right: 1px solid #ddd;
+
+    &:hover, &.active {
+      border-right: 2px solid $global-focus-color;
+    }
+  }
+
+  thead {
+    position: sticky;
+  }
+
+  .spacer {
+    height: 0;
+  }
+
+  .note {
+    height: 40px;
+
+    button {
+      margin-left: 8px;
+      padding: 0 12px;
+      line-height: 20px;
+      height: 24px;
+    }
+  }
+
+  th, td {
+    vertical-align: baseline;
+  }
+
+  .col-job, .col-args, .col-arg {
+    text-align: left;
+  }
+
+  .col-schedule-time, .col-start-time, .col-stop-time {
+    font-size: 90%;
+    color: $global-light-color;
+  }
+}

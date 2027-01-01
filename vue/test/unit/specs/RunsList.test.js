@@ -147,10 +147,10 @@ describe('RunsList.vue', () => {
     const [a, b] = [mountRunsList({}), mountRunsList({})]
     drag(a, 'job', 50)
     drag(b, 'run', 30)
-    expect(loadWidths()).toEqual({job: columnWidth({}, 'job') + 50, run: columnWidth({}, 'run') + 30})
+    expect(loadWidths('apsis.runsList.columnWidths')).toEqual({job: columnWidth({}, 'job') + 50, run: columnWidth({}, 'run') + 30})
 
     handle(a, 'job').dispatchEvent(new MouseEvent('dblclick'))
-    expect(loadWidths()).toEqual({run: columnWidth({}, 'run') + 30})
+    expect(loadWidths('apsis.runsList.columnWidths')).toEqual({run: columnWidth({}, 'run') + 30})
   })
 
   it('fills a box with room to spare by scaling every column alike', async () => {

@@ -153,7 +153,8 @@ export default {
 }
 
 .drop {
-  z-index: 1;
+  // above the sticky header of a table below it
+  z-index: 2;
   position: absolute;
   width: max-content;
   height: 0;

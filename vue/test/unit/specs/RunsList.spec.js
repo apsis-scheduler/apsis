@@ -86,6 +86,15 @@ describe('RunsList run window', () => {
     ])
   })
 
+  test('the edge buttons move to the time at their edge', () => {
+    const vm = new (Vue.extend(RunsList))({router, propsData: {query: QUERY, windowed: true}}).$mount()
+    const times = Array.from(vm.$el.querySelectorAll('td.note button'), button => {
+      button.click()
+      return vm.time
+    })
+    expect(times).toEqual(['2026-10-14T12:00:00+00:00', '2026-10-14T10:00:00+00:00'])
+  })
+
   test('an empty window says which times it looked between', () => {
     const note = (earlier, later) => {
       clearRunState(store.state)
