@@ -128,47 +128,19 @@ div
         div &nbsp;
 
 
-  div.runlist(ref="box" :class="{ pane: fillWindow }")
-    table.runlist(
-      ref="table"
-      :style="{ width: layout.width + 'px', minWidth: layout.stretching ? '100%' : null }"
-    )
-      colgroup
-        col(
-          v-for="column, i in columns"
-          :key="column.name"
-          :style="layout.cols[i] === null ? null : { width: layout.cols[i] + 'px' }"
-        )
-
-      thead
-        tr
-          th(
-            v-for="column, i in columns"
-            :key="column.name"
-            :class="column.cls"
-            :title="column.label"
-          )
-            | {{ column.label }}
-            span.col-resizer(
-              @mousedown.prevent="startResize(column.name, i, $event)"
-              @dblclick="resetWidth(column.name)"
-            )
-
-      tbody
-        tr(v-if="loading")
-          td.note(:colspan="columns.length") Loading runs.
-        tr(v-else-if="groups.groups.length == 0")
-          td.note(:colspan="columns.length") {{ noRuns }}
-        tr(v-else)
-          td.spacer(:colspan="columns.length")
-
-        tr(v-if="asc ? groups.earlierMore : groups.laterMore")
-          td.note(:colspan="columns.length")
-            | {{ edgeNote(asc ? 'earlier' : 'later') }}
-            button(
-              v-on:click="time = asc ? groups.earlierTime : groups.laterTime"
-            ) {{ edgeButton(asc ? 'earlier' : 'later') }}
-
+  ColumnsTable(
+    :columns="columns"
+    :layout="layout"
+    :pane="fillWindow"
+    :note="loading ? 'Loading runs.' : groups.groups.length == 0 ? noRuns : null"
+    :asc="asc"
+    :earlier="groups.earlierMore ? {stopped: groups.earlierStopped, time: formatTime(groups.earlierTime)} : null"
+    :later="groups.laterMore ? {stopped: groups.laterStopped, time: formatTime(groups.laterTime)} : null"
+    @resize="startResize"
+    @reset="resetWidth"
+    @earlier="time = groups.earlierTime"
+    @later="time = groups.laterTime"
+  )
         template(v-for="run, i in groups.groups")
           tr(v-if="nowIndicator && i === groups.nowIndex")
             td(:colspan="columns.length")
@@ -237,21 +209,15 @@ div
                   :button="true"
                 )
 
-        tr(v-if="asc ? groups.laterMore : groups.earlierMore")
-          td.note(:colspan="columns.length")
-            | {{ edgeNote(asc ? 'later' : 'earlier') }}
-            button(
-              v-on:click="time = asc ? groups.laterTime : groups.earlierTime"
-            ) {{ edgeButton(asc ? 'later' : 'earlier') }}
-
 </template>
 
 <script>
-import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy, sortedIndexBy, sum, uniq } from 'lodash'
+import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy, sortedIndexBy, uniq } from 'lodash'
 
 import { argsToArray, arrayToArgs, groupCount, matchKeywords, includesAll, OPERATIONS, toggleArg, toggleLabel } from '@/runs'
 import { formatDuration, formatElapsed, formatTime } from '@/time'
-import { columnWidth, dragWidth, layoutColumns, loadWidths, savedWidth, saveWidths } from '@/columns'
+import { columnsMixin } from '@/columns'
+import ColumnsTable from '@/components/ColumnsTable'
 import DropList from '@/components/DropList'
 import HamburgerMenu from '@/components/HamburgerMenu'
 import HelpButton from '@/components/HelpButton'
@@ -315,6 +281,7 @@ function getArgPredicate(args) {
 
 export default {
   name: 'RunsList',
+  mixins: [columnsMixin('apsis.runsList.columnWidths')],
   props: {
     query: {type: Object, default: null},
 
@@ -344,6 +311,7 @@ export default {
   },
 
   components: {
+    ColumnsTable,
     DropList,
     HamburgerMenu,
     HelpButton,
@@ -381,10 +349,6 @@ export default {
       show: 50,
       states: null,      // all states
       time: 'now',
-
-      widths: loadWidths(),
-      // width of the box the table sits in, zero until measured
-      boxWidth: 0,
 
       // Initialize with the query prop.
       ...this.query,
@@ -461,10 +425,6 @@ export default {
         COLUMNS.stop,
         COLUMNS.operations,
       ].filter(column => column)
-    },
-
-    layout() {
-      return layoutColumns(map(this.columns, 'name'), this.widths, this.boxWidth)
     },
 
     // Array of rerun groups, each an array of runs that are reruns of the
@@ -662,92 +622,12 @@ export default {
 
   },
 
-  mounted() {
-    // the box resizes with the window and when a scrollbar comes or goes
-    this.boxObserver = new ResizeObserver(entries => { this.boxWidth = entries[0].contentRect.width })
-    this.boxObserver.observe(this.$refs.box)
-  },
-
-  beforeDestroy() {
-    this.boxObserver.disconnect()
-  },
-
   methods: {
-    // says more rows lie past an edge, or how far the server looked there without finding any
-    edgeNote(direction) {
-      const earlier = direction === 'earlier'
-      const groups = this.groups
-      if (!(earlier ? groups.earlierStopped : groups.laterStopped))
-        return `more ${direction} rows`
-      const time = this.formatTime(earlier ? groups.earlierTime : groups.laterTime)
-      return earlier ? `no earlier rows back to ${time}` : `no later rows up to ${time}`
-    },
-
-    edgeButton(direction) {
-      const earlier = direction === 'earlier'
-      const stopped = earlier ? this.groups.earlierStopped : this.groups.laterStopped
-      const name = earlier ? 'Earlier' : 'Later'
-      return stopped ? `Look ${name.toLowerCase()}` : name
-    },
-
     formatElapsed,
     arrayToArgs,
     argsToArray,
     toggleArg,
     toggleLabel,
-
-    colWidth(column) {
-      return columnWidth(this.widths, column)
-    },
-
-    // sizes the dom while dragging so rows don't rerender then saves the width on release
-    startResize(column, index, event) {
-      const table = this.$refs.table
-      const cols = table.querySelector('colgroup').children
-      const handle = event.currentTarget
-      const x = event.clientX
-      const names = map(this.columns, 'name')
-      // a column starts from the width it is drawn at
-      const start = Math.round(this.layout.cols[index] || handle.parentElement.offsetWidth || this.colWidth(column))
-      const others = sum(names.map(this.colWidth)) - this.colWidth(column)
-      const draw = layout => {
-        table.style.width = layout.width + 'px'
-        table.style.minWidth = layout.stretching ? '100%' : ''
-        layout.cols.forEach((width, i) => { cols[i].style.width = width === null ? '' : width + 'px' })
-      }
-      let width = start
-      // the width to save, which draws the column as wide as it was dragged
-      const saved = () => savedWidth(width, others, this.boxWidth)
-      const move = e => {
-        width = dragWidth(start, e.clientX - x)
-        // the other columns share the rest of the box
-        draw(layoutColumns(names, {...this.widths, [column]: saved()}, this.boxWidth))
-      }
-      const up = () => {
-        window.removeEventListener('mousemove', move)
-        window.removeEventListener('mouseup', up)
-        table.classList.remove('resizing')
-        handle.classList.remove('active')
-        if (width !== start) {
-          // keeps widths other tabs saved
-          this.widths = {...loadWidths(), [column]: saved()}
-          saveWidths(this.widths)
-        }
-        else
-          draw(this.layout)
-      }
-      table.classList.add('resizing')
-      handle.classList.add('active')
-      window.addEventListener('mousemove', move)
-      window.addEventListener('mouseup', up)
-    },
-
-    resetWidth(column) {
-      const widths = loadWidths()
-      delete widths[column]
-      this.widths = widths
-      saveWidths(widths)
-    },
 
     // Sends our current state to the parent as a query object.
     emitQuery() {
@@ -814,31 +694,10 @@ export default {
 }
 
 @import '@/styles/controls.scss';
+@import '@/styles/columnsTable.scss';
 
 table.runlist {
   @extend .widetable;
-  table-layout: fixed;
-
-  &.resizing {
-    cursor: col-resize;
-    user-select: none;
-  }
-
-  th {
-    position: relative;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    text-align: left;
-  }
-
-  td {
-    overflow-wrap: break-word;
-  }
-
-  .col-job a {
-    white-space: normal;
-  }
 
   .job-labels {
     display: flex;
@@ -868,51 +727,9 @@ table.runlist {
     }
   }
 
-  .col-resizer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: 8px;
-    height: 100%;
-    cursor: col-resize;
-    // faint line so the resize edge shows before hovering
-    border-right: 1px solid #ddd;
-
-    &:hover, &.active {
-      border-right: 2px solid $global-focus-color;
-    }
-  }
-
-  thead {
-    position: sticky;
-  }
-
-  .spacer {
-    height: 0;
-  }
-
-  .note {
-    height: 40px;
-
-    button {
-      margin-left: 8px;
-      padding: 0 12px;
-      line-height: 20px;
-      height: 24px;
-    }
-  }
-
-  th, td {
-    vertical-align: baseline;
-  }
-
   // drops the state icon from the baseline to the middle of the text
   .col-state > span {
     vertical-align: -4px;
-  }
-
-  .col-job, .col-args, .col-arg {
-    text-align: left;
   }
 
   td.col-operations {
@@ -927,12 +744,6 @@ table.runlist {
     &.selected {
       background: $global-select-background;
     }
-  }
-
-
-  .col-schedule-time, .col-start-time, .col-stop-time {
-    font-size: 90%;
-    color: $global-light-color;
   }
 
   .col-stop-time .overdue {
@@ -977,46 +788,6 @@ table.runlist {
       margin: 0 8px;
       color: $global-frame-color;
     }
-  }
-}
-</style>
-
-<style lang="scss">
-// the table scrolls sideways on its own instead of the whole page
-div.runlist {
-  overflow-x: auto;
-
-  &.pane {
-    overflow: auto;
-    // the page scrolls the filters away and then the pane fills the window
-    max-height: calc(100vh - 1rem);
-    // keeps the operations menu next to its row when scrolled
-    position: relative;
-
-    thead {
-      top: 0;
-      z-index: 1;
-      background: white;
-    }
-  }
-}
-
-// one arg per line, wrapping within the column
-table.runlist .col-args .run-arg {
-  display: block;
-  max-width: 100%;
-  line-height: 1.4;
-
-  & + .run-arg {
-    margin-left: 0;
-  }
-
-  .eq {
-    margin: 0 0.3em;
-  }
-
-  .arg {
-    white-space: normal;
   }
 }
 </style>

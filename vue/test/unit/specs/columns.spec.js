@@ -1,14 +1,16 @@
 import { columnWidth, dragWidth, layoutColumns, loadWidths, MIN_WIDTH, savedWidth, saveWidths, STRETCH_MIN_WIDTH } from '@/columns'
 
+const KEY = 'apsis.runsList.columnWidths'
+
 describe('column widths', () => {
   test('bad or unavailable storage loads none', () => {
-    localStorage.setItem('apsis.runsList.columnWidths', '{')
-    expect(loadWidths()).toEqual({})
+    localStorage.setItem(KEY, '{')
+    expect(loadWidths(KEY)).toEqual({})
 
     const getItem = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
     const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full') })
-    expect(loadWidths()).toEqual({})
-    saveWidths({job: 500})
+    expect(loadWidths(KEY)).toEqual({})
+    saveWidths(KEY, {job: 500})
     getItem.mockRestore()
     setItem.mockRestore()
   })
