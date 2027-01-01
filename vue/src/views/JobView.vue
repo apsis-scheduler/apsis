@@ -27,6 +27,10 @@ div.component
   Frame(title="Details")
     table.fields(v-if="job"): tbody
       tr
+        th rerun
+        td {{ job.rerun }}
+
+      tr
         th program
         td.no-padding: Program(:program="job.program")
 

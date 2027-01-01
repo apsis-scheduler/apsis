@@ -39,6 +39,33 @@ export function getRerunUrl(run_id) {
   return getUrl('runs', run_id, 'rerun')
 }
 
+export function getDownstreamUrl(run_id) {
+  return getUrl('runs', run_id, 'downstream')
+}
+
+/**
+ * Returns the URL of a read of the rerun batches.
+ *
+ * @param {Array<Array<string>>} params - `[param, value]` pairs
+ * @returns {URL}
+ */
+export function getRerunBatchesUrl(params) {
+  const url = getUrl('rerun_batches')
+  url.search = params.map(([param, value]) => param + '=' + encodeURIComponent(value)).join('&')
+  return url
+}
+
+export function getRerunBatchUrl(batch_id, since) {
+  const url = getUrl('rerun_batches', encodeURIComponent(batch_id))
+  if (since !== undefined)
+    url.search = '?since=' + encodeURIComponent(since)
+  return url
+}
+
+export function getRerunBatchCancelUrl(batch_id) {
+  return getUrl('rerun_batches', encodeURIComponent(batch_id), 'cancel')
+}
+
 export function getRunUpdatesUrl(run_id, init) {
   const url = getUrl('runs', run_id, 'updates')
   url.protocol = WS_PROTOCOL

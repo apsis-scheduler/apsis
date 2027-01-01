@@ -142,6 +142,48 @@ input {
   }
 }
 
+// lets a job name and its args wrap inside a column, where div beats the
+// component styles that keep them on one line
+div.wrap-job {
+  overflow-wrap: anywhere;
+
+  a, .run-args .run-arg .arg {
+    white-space: normal;
+  }
+}
+
+// a line counting jobs, whose hover names them and stays inside the positioned row around it
+.tooltip.job-names {
+  position: static;
+  display: block;
+  width: fit-content;
+
+  .tooltiptext {
+    display: block;
+    left: 0;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: 100%;
+    text-align: left;
+  }
+
+  &:focus .tooltiptext {
+    visibility: visible;
+  }
+}
+
+// a button which is only an icon
+button.icon-button {
+  padding: 2px;
+  border-color: transparent;
+  background: none;
+}
+
+.muted {
+  font-size: 85%;
+  color: $global-light-color;
+}
+
 /* A flex row of items vertically centered.  */
 .row-centered {
   display: flex;

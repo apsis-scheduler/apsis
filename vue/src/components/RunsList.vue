@@ -78,28 +78,16 @@ div
             div {{ count }} runs
 
       //- Show Time and earlier / now / later buttons.
-      div
+      div.fit
         .label Time:
-        div(style="display: flex; height: 100%;")
-          button(
-            style="padding: 0 4px; border-top-right-radius: 0; border-bottom-right-radius: 0;"
-            v-on:click="time = groups.earlierTime"
-            :disabled="!groups.earlierMore"
-          )
-            TriangleIcon(
-              direction="left"
-            )
-          TimeInput(
-            v-model="time"
-          )
-          button(
-            style="padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0;"
-            v-on:click="time = groups.laterTime"
-            :disabled="!groups.laterMore"
-          )
-            TriangleIcon(
-              direction="right"
-            )
+        TimeNav(
+          :value="time"
+          :earlier="groups.earlierMore"
+          :later="groups.laterMore"
+          @input="time = $event"
+          @earlier="time = groups.earlierTime"
+          @later="time = groups.laterTime"
+        )
         HelpButton
           p Show the runs nearest this time, immediately before and after.
           p <b>Now</b> tracks the current time.
@@ -128,47 +116,19 @@ div
         div &nbsp;
 
 
-  div.runlist(ref="box" :class="{ pane: fillWindow }")
-    table.runlist(
-      ref="table"
-      :style="{ width: layout.width + 'px', minWidth: layout.stretching ? '100%' : null }"
-    )
-      colgroup
-        col(
-          v-for="column, i in columns"
-          :key="column.name"
-          :style="layout.cols[i] === null ? null : { width: layout.cols[i] + 'px' }"
-        )
-
-      thead
-        tr
-          th(
-            v-for="column, i in columns"
-            :key="column.name"
-            :class="column.cls"
-            :title="column.label"
-          )
-            | {{ column.label }}
-            span.col-resizer(
-              @mousedown.prevent="startResize(column.name, i, $event)"
-              @dblclick="resetWidth(column.name)"
-            )
-
-      tbody
-        tr(v-if="loading")
-          td.note(:colspan="columns.length") Loading runs.
-        tr(v-else-if="groups.groups.length == 0")
-          td.note(:colspan="columns.length") {{ noRuns }}
-        tr(v-else)
-          td.spacer(:colspan="columns.length")
-
-        tr(v-if="asc ? groups.earlierMore : groups.laterMore")
-          td.note(:colspan="columns.length")
-            | {{ edgeNote(asc ? 'earlier' : 'later') }}
-            button(
-              v-on:click="time = asc ? groups.earlierTime : groups.laterTime"
-            ) {{ edgeButton(asc ? 'earlier' : 'later') }}
-
+  ColumnsTable(
+    :columns="columns"
+    :layout="layout"
+    :pane="fillWindow"
+    :note="loading ? 'Loading runs.' : groups.groups.length == 0 ? noRuns : null"
+    :asc="asc"
+    :earlier="groups.earlierMore ? {stopped: groups.earlierStopped, time: formatTime(groups.earlierTime)} : null"
+    :later="groups.laterMore ? {stopped: groups.laterStopped, time: formatTime(groups.laterTime)} : null"
+    @resize="startResize"
+    @reset="resetWidth"
+    @earlier="time = groups.earlierTime"
+    @later="time = groups.laterTime"
+  )
         template(v-for="run, i in groups.groups")
           tr(v-if="nowIndicator && i === groups.nowIndex")
             td(:colspan="columns.length")
@@ -210,6 +170,8 @@ div
 
             td.col-run
               Run(:run-id="run.run_id")
+              .rerun-batch(v-if="run.rerun_batch")
+                router-link(:to="{ name: 'rerun-batch', params: { batch_id: run.rerun_batch.id } }") {{ run.rerun_batch.id }}
             td.col-state
               State(:state="run.state")
             //- FIXME: Click to run with history expanded.
@@ -235,21 +197,15 @@ div
                   :button="true"
                 )
 
-        tr(v-if="asc ? groups.laterMore : groups.earlierMore")
-          td.note(:colspan="columns.length")
-            | {{ edgeNote(asc ? 'later' : 'earlier') }}
-            button(
-              v-on:click="time = asc ? groups.laterTime : groups.earlierTime"
-            ) {{ edgeButton(asc ? 'later' : 'earlier') }}
-
 </template>
 
 <script>
-import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy, sortedIndexBy, sum, uniq } from 'lodash'
+import { entries, filter, flatten, groupBy, includes, isEqual, keys, map, sortBy, sortedIndexBy, uniq } from 'lodash'
 
 import { argsToArray, arrayToArgs, groupCount, matchKeywords, includesAll, OPERATIONS, toggleArg, toggleLabel } from '@/runs'
 import { formatDuration, formatElapsed, formatTime } from '@/time'
-import { columnWidth, dragWidth, layoutColumns, loadWidths, savedWidth, saveWidths } from '@/columns'
+import { columnsMixin } from '@/columns'
+import ColumnsTable from '@/components/ColumnsTable'
 import DropList from '@/components/DropList'
 import HamburgerMenu from '@/components/HamburgerMenu'
 import HelpButton from '@/components/HelpButton'
@@ -263,10 +219,9 @@ import RunElapsed from '@/components/RunElapsed'
 import State from '@/components/State'
 import StatesSelect from '@/components/StatesSelect'
 import store from '@/store.js'
-import TimeInput from '@/components/TimeInput'
+import TimeNav from '@/components/TimeNav'
 import Timestamp from '@/components/Timestamp'
 import Toggle from '@/components/Toggle'
-import TriangleIcon from '@/components/icons/TriangleIcon'
 import WordsInput from '@/components/WordsInput'
 
 const COUNTS = [20, 50, 100, 200, 500, 1000]
@@ -313,6 +268,7 @@ function getArgPredicate(args) {
 
 export default {
   name: 'RunsList',
+  mixins: [columnsMixin('apsis.runsList.columnWidths')],
   props: {
     query: {type: Object, default: null},
 
@@ -342,6 +298,7 @@ export default {
   },
 
   components: {
+    ColumnsTable,
     DropList,
     HamburgerMenu,
     HelpButton,
@@ -354,10 +311,9 @@ export default {
     RunElapsed,
     State,
     StatesSelect,
-    TimeInput,
+    TimeNav,
     Timestamp,
     Toggle,
-    TriangleIcon,
     WordsInput,
   },
 
@@ -379,10 +335,6 @@ export default {
       show: 50,
       states: null,      // all states
       time: 'now',
-
-      widths: loadWidths(),
-      // width of the box the table sits in, zero until measured
-      boxWidth: 0,
 
       // Initialize with the query prop.
       ...this.query,
@@ -459,10 +411,6 @@ export default {
         COLUMNS.stop,
         COLUMNS.operations,
       ].filter(column => column)
-    },
-
-    layout() {
-      return layoutColumns(map(this.columns, 'name'), this.widths, this.boxWidth)
     },
 
     // Array of rerun groups, each an array of runs that are reruns of the
@@ -660,92 +608,12 @@ export default {
 
   },
 
-  mounted() {
-    // the box resizes with the window and when a scrollbar comes or goes
-    this.boxObserver = new ResizeObserver(entries => { this.boxWidth = entries[0].contentRect.width })
-    this.boxObserver.observe(this.$refs.box)
-  },
-
-  beforeDestroy() {
-    this.boxObserver.disconnect()
-  },
-
   methods: {
-    // says more rows lie past an edge, or how far the server looked there without finding any
-    edgeNote(direction) {
-      const earlier = direction === 'earlier'
-      const groups = this.groups
-      if (!(earlier ? groups.earlierStopped : groups.laterStopped))
-        return `more ${direction} rows`
-      const time = this.formatTime(earlier ? groups.earlierTime : groups.laterTime)
-      return earlier ? `no earlier rows back to ${time}` : `no later rows up to ${time}`
-    },
-
-    edgeButton(direction) {
-      const earlier = direction === 'earlier'
-      const stopped = earlier ? this.groups.earlierStopped : this.groups.laterStopped
-      const name = earlier ? 'Earlier' : 'Later'
-      return stopped ? `Look ${name.toLowerCase()}` : name
-    },
-
     formatElapsed,
     arrayToArgs,
     argsToArray,
     toggleArg,
     toggleLabel,
-
-    colWidth(column) {
-      return columnWidth(this.widths, column)
-    },
-
-    // sizes the dom while dragging so rows don't rerender then saves the width on release
-    startResize(column, index, event) {
-      const table = this.$refs.table
-      const cols = table.querySelector('colgroup').children
-      const handle = event.currentTarget
-      const x = event.clientX
-      const names = map(this.columns, 'name')
-      // a column starts from the width it is drawn at
-      const start = Math.round(this.layout.cols[index] || handle.parentElement.offsetWidth || this.colWidth(column))
-      const others = sum(names.map(this.colWidth)) - this.colWidth(column)
-      const draw = layout => {
-        table.style.width = layout.width + 'px'
-        table.style.minWidth = layout.stretching ? '100%' : ''
-        layout.cols.forEach((width, i) => { cols[i].style.width = width === null ? '' : width + 'px' })
-      }
-      let width = start
-      // the width to save, which draws the column as wide as it was dragged
-      const saved = () => savedWidth(width, others, this.boxWidth)
-      const move = e => {
-        width = dragWidth(start, e.clientX - x)
-        // the other columns share the rest of the box
-        draw(layoutColumns(names, {...this.widths, [column]: saved()}, this.boxWidth))
-      }
-      const up = () => {
-        window.removeEventListener('mousemove', move)
-        window.removeEventListener('mouseup', up)
-        table.classList.remove('resizing')
-        handle.classList.remove('active')
-        if (width !== start) {
-          // keeps widths other tabs saved
-          this.widths = {...loadWidths(), [column]: saved()}
-          saveWidths(this.widths)
-        }
-        else
-          draw(this.layout)
-      }
-      table.classList.add('resizing')
-      handle.classList.add('active')
-      window.addEventListener('mousemove', move)
-      window.addEventListener('mouseup', up)
-    },
-
-    resetWidth(column) {
-      const widths = loadWidths()
-      delete widths[column]
-      this.widths = widths
-      saveWidths(widths)
-    },
 
     // Sends our current state to the parent as a query object.
     emitQuery() {
@@ -811,106 +679,11 @@ export default {
   align-items: flex-start;
 }
 
-.controls {
-  box-sizing: border-box;
-  margin-top: 1em;
-  margin-bottom: 2em;
-  background: $global-control-background;
-  padding: 12px 18px;
-
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(max(26em, calc((100% - 4em) / 3)), 1fr));
-  gap: 12px 2em;
-  justify-items: left;
-  align-items: baseline;
-
-  white-space: nowrap;
-  line-height: 28px;
-
-  > div {
-    display: grid;
-    height: 30px;
-    width: 100%;
-    grid-template-columns: 5em 1fr 1em;
-    justify-items: left;
-    justify-content: flex-start;
-    align-items: center;
-    gap: 4px;
-
-    > div:not(.label) {
-      height: 100%;
-    }
-  }
-
-  .label {
-    text-align: right;
-    white-space: nowrap;
-  }
-
-  .field {
-    display: inline-block;
-    border: 1px solid $apsis-frame-color;
-    text-align: center;
-    padding: 0 12px;
-    &.disabled {
-      border: none;
-    }
-  }
-
-  .toggle {
-    margin: 0 1ch;
-  }
-
-  button {
-    text-align: center;
-    height: 100%;
-
-    svg {
-      height: 100%;
-      vertical-align: center;
-    }
-  }
-
-  input {
-    background-color: $global-background;
-  }
-
-  input[type="checkbox"] {
-    width: 16px;
-    height: 16px;
-  }
-
-  .counts {
-    width: 6em;
-    height: 32px;
-    text-align: right;
-  }
-}
+@import '@/styles/controls.scss';
+@import '@/styles/columnsTable.scss';
 
 table.runlist {
   @extend .widetable;
-  table-layout: fixed;
-
-  &.resizing {
-    cursor: col-resize;
-    user-select: none;
-  }
-
-  th {
-    position: relative;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    text-align: left;
-  }
-
-  td {
-    overflow-wrap: break-word;
-  }
-
-  .col-job a {
-    white-space: normal;
-  }
 
   .job-labels {
     display: flex;
@@ -927,51 +700,22 @@ table.runlist {
     }
   }
 
-  .col-resizer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: 8px;
-    height: 100%;
-    cursor: col-resize;
-    // faint line so the resize edge shows before hovering
-    border-right: 1px solid #ddd;
+  .rerun-batch {
+    margin-top: 2px;
+    font-size: 75%;
 
-    &:hover, &.active {
-      border-right: 2px solid $global-focus-color;
+    a {
+      color: $global-light-color;
+
+      &:hover {
+        text-decoration: underline;
+      }
     }
-  }
-
-  thead {
-    position: sticky;
-  }
-
-  .spacer {
-    height: 0;
-  }
-
-  .note {
-    height: 40px;
-
-    button {
-      margin-left: 8px;
-      padding: 0 12px;
-      line-height: 20px;
-      height: 24px;
-    }
-  }
-
-  th, td {
-    vertical-align: baseline;
   }
 
   // drops the state icon from the baseline to the middle of the text
   .col-state > span {
     vertical-align: -4px;
-  }
-
-  .col-job, .col-args, .col-arg {
-    text-align: left;
   }
 
   td.col-operations {
@@ -986,12 +730,6 @@ table.runlist {
     &.selected {
       background: $global-select-background;
     }
-  }
-
-
-  .col-schedule-time, .col-start-time, .col-stop-time {
-    font-size: 90%;
-    color: $global-light-color;
   }
 
   .col-stop-time .overdue {
@@ -1036,46 +774,6 @@ table.runlist {
       margin: 0 8px;
       color: $global-frame-color;
     }
-  }
-}
-</style>
-
-<style lang="scss">
-// the table scrolls sideways on its own instead of the whole page
-div.runlist {
-  overflow-x: auto;
-
-  &.pane {
-    overflow: auto;
-    // the page scrolls the filters away and then the pane fills the window
-    max-height: calc(100vh - 1rem);
-    // keeps the operations menu next to its row when scrolled
-    position: relative;
-
-    thead {
-      top: 0;
-      z-index: 1;
-      background: white;
-    }
-  }
-}
-
-// one arg per line, wrapping within the column
-table.runlist .col-args .run-arg {
-  display: block;
-  max-width: 100%;
-  line-height: 1.4;
-
-  & + .run-arg {
-    margin-left: 0;
-  }
-
-  .eq {
-    margin: 0 0.3em;
-  }
-
-  .arg {
-    white-space: normal;
   }
 }
 </style>
