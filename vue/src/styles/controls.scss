@@ -30,6 +30,11 @@
     > div:not(.label) {
       height: 100%;
     }
+
+    // a control narrower than its cell keeps its help button beside it
+    &.fit {
+      grid-template-columns: 5em auto 1em;
+    }
   }
 
   .label {

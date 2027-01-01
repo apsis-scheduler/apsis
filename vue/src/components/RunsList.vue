@@ -78,28 +78,16 @@ div
             div {{ count }} runs
 
       //- Show Time and earlier / now / later buttons.
-      div
+      div.fit
         .label Time:
-        div(style="display: flex; height: 100%;")
-          button(
-            style="padding: 0 4px; border-top-right-radius: 0; border-bottom-right-radius: 0;"
-            v-on:click="time = groups.earlierTime"
-            :disabled="!groups.earlierMore"
-          )
-            TriangleIcon(
-              direction="left"
-            )
-          TimeInput(
-            v-model="time"
-          )
-          button(
-            style="padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0;"
-            v-on:click="time = groups.laterTime"
-            :disabled="!groups.laterMore"
-          )
-            TriangleIcon(
-              direction="right"
-            )
+        TimeNav(
+          :value="time"
+          :earlier="groups.earlierMore"
+          :later="groups.laterMore"
+          @input="time = $event"
+          @earlier="time = groups.earlierTime"
+          @later="time = groups.laterTime"
+        )
         HelpButton
           p Show the runs nearest this time, immediately before and after.
           p <b>Now</b> tracks the current time.
@@ -231,10 +219,9 @@ import RunElapsed from '@/components/RunElapsed'
 import State from '@/components/State'
 import StatesSelect from '@/components/StatesSelect'
 import store from '@/store.js'
-import TimeInput from '@/components/TimeInput'
+import TimeNav from '@/components/TimeNav'
 import Timestamp from '@/components/Timestamp'
 import Toggle from '@/components/Toggle'
-import TriangleIcon from '@/components/icons/TriangleIcon'
 import WordsInput from '@/components/WordsInput'
 
 const COUNTS = [20, 50, 100, 200, 500, 1000]
@@ -324,10 +311,9 @@ export default {
     RunElapsed,
     State,
     StatesSelect,
-    TimeInput,
+    TimeNav,
     Timestamp,
     Toggle,
-    TriangleIcon,
     WordsInput,
   },
 
