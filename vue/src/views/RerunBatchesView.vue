@@ -35,22 +35,16 @@ div
         p Syntax: <b>run ID</b>
         p Show only batches which have this run or were started from it.
 
-    div(style="grid-template-columns: 5em auto 1em")
+    div.fit
       .label Time:
-      div(style="display: flex; height: 100%;")
-        button(
-          style="padding: 0 4px; border-top-right-radius: 0; border-bottom-right-radius: 0;"
-          :disabled="!hasEarlier"
-          @click="earlier"
-        )
-          TriangleIcon(direction="left")
-        TimeInput(:value="time" @input="setTime")
-        button(
-          style="padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0;"
-          :disabled="!hasLater"
-          @click="later"
-        )
-          TriangleIcon(direction="right")
+      TimeNav(
+        :value="time"
+        :earlier="hasEarlier"
+        :later="hasLater"
+        @input="setTime"
+        @earlier="earlier"
+        @later="later"
+      )
       HelpButton
         p Show batches started at or before this time. <b>Now</b> follows the newest.
 
@@ -132,10 +126,9 @@ import Job from '@/components/Job'
 import RunArgs from '@/components/RunArgs'
 import State from '@/components/State'
 import StatesSelect from '@/components/StatesSelect'
-import TimeInput from '@/components/TimeInput'
+import TimeNav from '@/components/TimeNav'
 import Timestamp from '@/components/Timestamp'
 import Toggle from '@/components/Toggle'
-import TriangleIcon from '@/components/icons/TriangleIcon'
 import WordsInput from '@/components/WordsInput'
 import { IDLE_POLL_INTERVAL, POLL_INTERVAL, request } from '@/page'
 import {
@@ -230,10 +223,9 @@ export default {
     RunArgs,
     State,
     StatesSelect,
-    TimeInput,
+    TimeNav,
     Timestamp,
     Toggle,
-    TriangleIcon,
     WordsInput,
   },
 
